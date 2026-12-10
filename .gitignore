@@ -1,0 +1,48 @@
+# Credentials & environment variables
+.env
+.env.*
+!.env.example
+
+# Virtual environments
+.venv/
+venv/
+env/
+ENV/
+
+# Python caches & artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Node & Frontend
+node_modules/
+frontend/dist/
+frontend/build/
+dist/
+build/
+.vite/
+
+# Generated ML models, embeddings & indices
+*.pkl
+*.joblib
+*.pt
+*.pth
+*.bin
+*.safetensors
+*.onnx
+*.faiss
+*.index
+
+# OS & Editor files
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.vscode/
+.idea/
