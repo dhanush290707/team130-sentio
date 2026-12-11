@@ -8,60 +8,51 @@ Target User: **University Student Wellbeing Coordinator**
 
 ## Getting Started (Team Setup)
 
-Follow these steps to set up the project locally.
+### Option A: Single-Step Docker Setup (Recommended)
 
-### 1. Prerequisites
+Teammates only need **Git** and **Docker Desktop** installed.
 
-Make sure you have the following installed:
+1. **Clone the repository and create `.env`:**
+   ```bash
+   git clone <repository-url>
+   cd WellSync
+   cp .env.example .env
+   ```
+   *(Fill in `NVIDIA_API_KEY` in `.env` if needed; `SERVICENOW_MODE=mock` and the Docker PostgreSQL `DATABASE_URL` work out of the box.)*
 
-- **Git**
-- **Python 3.13**
-- **Pipenv** (`pip install pipenv`)
-- **Node.js (LTS)** & **npm** (for Frontend development)
+2. **Start the entire stack (PostgreSQL + Backend + Frontend) in one command:**
+   ```bash
+   docker compose up --build
+   ```
+   - **Frontend (Vite):** http://localhost:5173
+   - **Backend (FastAPI):** http://localhost:8000
+   - **PostgreSQL:** `localhost:5433` (user/pass/db: `sentio` / `sentio` / `sentio`; internal Docker network uses `db:5432`)
 
-### 2. Clone the Repository
+   *(To stop: `docker compose down`. If you add new Python or npm packages, re-run `docker compose up --build`.)*
 
-```bash
-git clone <repository-url>
-cd WellSync
-```
+---
 
-### 3. Configure Environment Variables
+### Option B: Manual Local Setup (Without Docker)
 
-Create your local `.env` file from the template:
+1. **Prerequisites:** Git, Python 3.13, Pipenv (`pip install pipenv`), Node.js (LTS) & npm.
+2. **Environment Variables:**
+   ```bash
+   cp .env.example .env
+   ```
+   Fill in `NVIDIA_API_KEY`, `DATABASE_URL`, and keep `SERVICENOW_MODE=mock` for local development.
+3. **Backend & AI/ML (Pipenv):**
+   ```bash
+   pipenv install
+   pipenv shell
+   ```
+4. **Frontend (once Vite is initialized):**
+   ```bash
+   cd frontend
+   npm install
+   npm run dev
+   ```
 
-```bash
-cp .env.example .env
-```
-
-Open `.env` and fill in your credentials (never commit `.env` to Git):
-
-- `NVIDIA_API_KEY` — Your NVIDIA NIM API key (ask the team lead if needed)
-- `DATABASE_URL` — Your local or shared PostgreSQL connection string
-- `SERVICENOW_MODE=mock` — Keep as `mock` for local development unless testing a live ServiceNow instance
-
-### 4. Backend & AI/ML Setup (Pipenv)
-
-Install Python dependencies and activate the virtual environment from the project root:
-
-```bash
-pipenv install
-pipenv shell
-```
-
-*(If you don't want to enter a subshell, prefix commands with `pipenv run <command>`.)*
-
-### 5. Frontend Setup
-
-Once `frontend/` is initialized with Vite (`package.json`), install Node dependencies with:
-
-```bash
-cd frontend
-npm install
-npm run dev
-```
-
-### 6. Create Your Feature Branch
+### Create Your Feature Branch
 
 Before making changes, pull the latest `main` and create a branch for your module (see [Development Guide](docs/DEVELOPMENT_GUIDE.md) for ownership and conventions):
 
