@@ -1,31 +1,69 @@
-# Sentio — Module Contract (Placeholder)
+# Sentio — Module Contract
 
-> **Status:** Draft / Pending Team Agreement  
+> **Status:** Proposed Implementation Contract (Ready for Backend Integration)  
 > **Participants:** Developer 2 (Backend) & Developer 3 (AI/ML & ServiceNow)
 
-This document is a placeholder for the internal Python function interfaces invoked by `backend/services/` into `backend/ml/`, `backend/nlp/`, `backend/rag/`, and `backend/integrations/`.
-
-The backend invokes all AI/ML and ServiceNow modules via **direct Python function calls** (no separate microservices).
-
-**Do not finalize or implement interfaces until both developers review and agree on the function signatures and return types below.**
+The FastAPI backend (`backend/services/`) invokes all AI/ML, NLP, RAG, and ServiceNow modules via **direct Python function calls** (no separate microservices and no direct PostgreSQL access inside AI/ServiceNow modules).
 
 ---
 
-## Module Interface Groups (To Be Defined)
+## 1. Exact Backend Imports
 
-1. **`backend/ml/`** — Anomaly detection & risk scoring functions (Isolation Forest / Scikit-learn)
-2. **`backend/nlp/`** — Text signal & sentiment/risk extraction functions (Hugging Face Transformers)
-3. **`backend/rag/`** — Knowledge base retrieval functions (FAISS)
-4. **`backend/integrations/nvidia/`** — Nemotron LLM summarization/reasoning client
-5. **`backend/integrations/servicenow/`** — ServiceNow REST API & Flow Designer trigger functions (supporting `SERVICENOW_MODE=mock` and live mode)
+```python
+from backend.data import generate_synthetic_dataset, get_demo_scenario, list_demo_scenarios
+from backend.ml import (
+    detect_early_warnings,
+    generate_explainable_alert,
+    run_demo_scenario,
+)
+from backend.nlp import analyze_feedback
+from backend.rag import generate_recommendation, retrieve_support_resources
+from backend.integrations.servicenow import (
+    check_servicenow_connection,
+    create_support_task,
+    get_support_task_status,
+    sync_support_task,
+)
+```
 
 ---
 
-## Contract Template
+## 2. Function Signatures & Contracts
 
-For each agreed function, document:
+### Data & Demo Scenarios (`backend/data/`)
 
-1. **Module & Function Signature** (with Python type hints)
-2. **Input Parameters**
-3. **Return Type / Dictionary / Pydantic Model**
-4. **Error Handling & Mock Behavior**
+1. **`generate_synthetic_dataset(num_students: int = 50, seed: int = 42, save_to_disk: bool = True) -> dict[str, Any]`**
+   - **Returns:** `{"students": list[dict], "summary": dict, "metadata": dict}`
+2. **`run_demo_scenario(scenario_id: str) -> dict[str, Any]`**
+   - **Valid `scenario_id`s:** `"repeated_requests"`, `"unresolved_request"`, `"resource_access_difficulty"`, `"academic_difficulties"`, `"normal"`
+   - **Returns:** `{"scenario_id", "scenario_title", "scenario_description", "input_observations", "triggered_rules", "ml_demonstration_results", "feedback_analysis", "explainable_alert", "alert_generated", "retrieved_resources", "recommended_support_action"}`
+   - **Errors:** Raises `ValueError` for unknown `scenario_id`.
+
+### Hybrid Early Warning & Explainable AI (`backend/ml/`)
+
+3. **`detect_early_warnings(student_data: dict[str, Any], rule_config: RuleConfig | None = None) -> dict[str, Any]`**
+   - **Returns:** `{"student_id": str, "early_warning_flagged": bool, "triggered_rules_count": int, "triggered_rules": list[dict], "ml_demonstration": dict}`
+4. **`generate_explainable_alert(student_data: dict[str, Any]) -> dict[str, Any]`**
+   - **Returns:** Structured alert dict with `alert_generated`, `alert_title`, `concise_summary`, `operational_priority` (`"high" | "medium" | "low" | "none"`), `human_review_status` (`"pending_coordinator_review"` or `"not_required"`), `triggered_rules`, `supporting_observations`, `relevant_activity_timeline`, `information_sources`, `student_reported_facts`, `rule_based_observations`, `ml_demonstration_results`, `ai_generated_recommendations`, `recommended_assistance`, and `recommendation_limitations`.
+
+### NLP & RAG (`backend/nlp/`, `backend/rag/`)
+
+5. **`analyze_feedback(text: str) -> dict[str, Any]`**
+   - **Returns:** `{"cleaned_text": str, "contextual_sentiment": dict, "explicit_concerns": list[str], "requested_assistance": list[str], "has_explicit_concern_or_request": bool, "disclaimer": str}`
+6. **`retrieve_support_resources(query: str, top_k: int = 3, min_score: float = 0.05) -> list[dict[str, Any]]`**
+   - **Returns:** List of matching university knowledge-base resource dicts with `similarity_score`. Returns `[]` if no resource meets `min_score`.
+7. **`generate_recommendation(observations: dict[str, Any], top_k: int = 3) -> dict[str, Any]`**
+   - **Returns:** `{"recommended_support_action", "suggested_department", "reason_for_recommendation", "supporting_resource_references", "relevant_limitations", "llm_mode", "retrieved_resources", "retrieval_query"}`
+
+### ServiceNow Workflow Integration (`backend/integrations/servicenow/`)
+
+8. **`check_servicenow_connection() -> dict[str, Any]`**
+   - **Returns:** `{"connected": bool, "mode": "mock" | "live", "simulated": bool, "instance_url": str, "table": str, "message": str}`
+9. **`create_support_task(approved_action: dict[str, Any]) -> dict[str, Any]`**
+   - **Required keys in `approved_action`:** `student_id`, `recommended_support_action`, `suggested_department`, `approved_by_coordinator=True` (optional: `alert_id`, `operational_priority`, `coordinator_notes`).
+   - **Guardrail:** Raises `ValueError` if `approved_by_coordinator` is not `True`.
+   - **Deduplication:** Repeated calls for the same `student_id` + `alert_id` (or action) return the existing task with `duplicate_prevented=True`.
+10. **`get_support_task_status(task_id: str) -> dict[str, Any]`**
+    - **Errors:** Raises `KeyError` if `task_id` is not found; `ValueError` if invalid.
+11. **`sync_support_task(task_id: str, follow_up_notes: str | None = None) -> dict[str, Any]`**
+    - Advances simulated status in mock mode or updates follow-up notes in live mode, returning the standardized task dictionary.
