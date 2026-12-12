@@ -1,29 +1,79 @@
-# Sentio — API Contract (Placeholder)
+# Sentio — REST API Contract
 
-> **Status:** Draft / Pending Team Agreement  
-> **Participants:** Developer 1 (Frontend) & Developer 2 (Backend)
-
-This document is a placeholder for the REST API contract between the React frontend (`frontend/src/services/`) and the FastAPI backend (`backend/routes/`).
-
-**Do not finalize or implement endpoints until both developers review and agree on the schemas below.**
+> **Status:** Finalized (Implemented in FastAPI)  
+> **Base URL (Local):** `http://localhost:8000`  
+> **Interactive Docs:** `/docs` (Swagger UI), `/redoc` (ReDoc)
 
 ---
 
-## Proposed Endpoint Groups (To Be Defined)
+## 1. Session Management & Conventions
 
-- `GET /health` — Service health check
-- Student / Cohort Risk Overview endpoints
-- Student Detail & Early-Warning Signal endpoints
-- AI / Coordinator Summary & RAG Recommendation endpoints
-- ServiceNow Case / Outreach Trigger endpoints
+- **Format:** JSON (`snake_case` fields, UTC ISO-8601 timestamps).
+- **Demo Isolation (`X-Demo-Session` header):**
+  - Call `POST /api/demo/session` to obtain a `session_token`.
+  - Pass `X-Demo-Session: <session_token>` on any endpoint (`/api/dashboard`, `/api/students`, `/api/alerts`, `/api/support-actions`, `/api/impact`, `/api/demo/run`, `/api/demo/reset`) to isolate data to that visitor's session.
+  - Omit `X-Demo-Session` to use the default Coordinator Workspace.
+- **Status Conventions:**
+  - `human_review_status`: `"pending_coordinator_review"` | `"approved"` | `"dismissed"`
+  - `operational_priority`: `"high"` | `"medium"` | `"low"` | `"none"`
+  - `support_action.status`: `"Pending"` | `"Open"` | `"In Progress"` | `"Resolved"` | `"Closed Incomplete"` | `"Closed Skipped"` | `"Failed"` *(ServiceNow states `-5, 1, 2, 3, 4, 7`; only `"Resolved"` counts as completed)*
+- **Error Responses:** Standard FastAPI JSON `{"detail": "<message>"}` with `400`, `401` (invalid/expired demo token), `404`, `409` (invalid state transition), `422` (validation), `429` (rate limit), `502` (upstream ServiceNow error).
 
 ---
 
-## Contract Template
+## 2. Endpoints
 
-For each agreed endpoint, document:
+### Health
+- **`GET /api/health`** → `200 OK`
+  ```json
+  {
+    "status": "healthy",
+    "app_name": "Sentio — Early Warning System API",
+    "version": "0.1.0",
+    "environment": "development",
+    "database_status": "ok",
+    "database_backend": "postgresql",
+    "servicenow_mode": "mock",
+    "timestamp": "2026-12-12T13:55:00Z"
+  }
+  ```
 
-1. **Method & Path** (e.g., `GET /api/...`)
-2. **Request Parameters / Body** (JSON / Pydantic schema)
-3. **Response Schema** (JSON structure & status codes)
-4. **Error Responses**
+### Dashboard & Impact
+- **`GET /api/dashboard`** → `200 OK` (`total_students`, `total_alerts`, `pending_reviews`, `approved_alerts`, `dismissed_alerts`, `unresolved_support_requests`, `active_support_actions`, `completed_support_actions`, `priority_distribution`, `department_distribution`, `support_trends`, `recent_activity`)
+- **`GET /api/impact`** → `200 OK` (`simulated: true`, `disclaimer`, `avg_unresolved_request_duration_days`, `estimated_time_to_identify_hours`, `estimated_time_to_initiate_assistance_hours`, `total_alerts_processed`, `coordinator_approved_actions`, `comparisons`)
+
+### Students
+- **`GET /api/students?department=&search=&limit=50&offset=0`** → `200 OK` (`{"items": [...], "total": int}`)
+- **`GET /api/students/{student_id}`** → `200 OK` (includes `engagement_history`, `observations`, `support_requests`)
+
+### Early Warnings
+- **`GET /api/alerts?status=&priority=&department=&search=&sort_by=created_at&sort_order=desc&limit=50&offset=0`** → `200 OK`
+- **`GET /api/alerts/{alert_id}`** → `200 OK` (full explainable evidence: `triggered_rules`, `supporting_observations`, `relevant_activity_timeline`, `information_sources`, `student_reported_facts`, `ml_demonstration_results`, `recommendation`, `support_action`)
+- **`PATCH /api/alerts/{alert_id}/recommendation`**
+  - Body: `{"recommended_support_action": "...", "suggested_department": "...", "reason_for_recommendation": "..."}` (all optional; requires `pending_coordinator_review`)
+  - Response: `200 OK` (`RecommendationOut` with `modified_by_coordinator: true`)
+- **`POST /api/alerts/{alert_id}/approve`**
+  - Body (optional): `{"coordinator_notes": "..."}`
+  - Response: `200 OK` (`{"alert": AlertDetail, "support_action": SupportActionOut}`)
+- **`POST /api/alerts/{alert_id}/dismiss`**
+  - Body: `{"coordinator_notes": "..."}` (required, min 3 chars)
+  - Response: `200 OK` (`AlertDetail`)
+
+### Support Actions (ServiceNow)
+- **`GET /api/support-actions?status=`** → `200 OK` (`{"items": [...], "total": int}`)
+- **`GET /api/support-actions/{action_id}`** → `200 OK` (`SupportActionOut`)
+- **`POST /api/support-actions/{action_id}/sync`**
+  - Body (optional): `{"follow_up_notes": "..."}`
+  - Response: `200 OK` (`SupportActionOut`)
+- **`POST /api/support-actions/{action_id}/retry`**
+  - Retries ServiceNow task creation if `approve` succeeded in DB but ServiceNow returned an error.
+  - Response: `200 OK` (`SupportActionOut`)
+
+### Try Demo
+- **`POST /api/demo/session`** → `200 OK` (`{"session_token": "...", "expires_at": "...", "servicenow_mode": "mock", "seeded_students": 12, "seeded_alerts": ...}`)
+- **`GET /api/demo/scenarios`** → `200 OK` (list of 5 predefined scenarios)
+- **`POST /api/demo/run`** *(Requires `X-Demo-Session`)*
+  - Body: `{"scenario_id": "repeated_requests"}`
+  - Response: `200 OK` (`DemoRunResponse`)
+- **`POST /api/demo/reset`** *(Requires `X-Demo-Session`)*
+  - Response: `200 OK` (`DemoResetResponse`)

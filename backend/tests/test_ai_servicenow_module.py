@@ -194,32 +194,101 @@ def test_servicenow_mock_workflow_and_duplicate_prevention(monkeypatch):
 
     # Status retrieval & synchronization
     fetched = get_support_task_status("SN-MOCK-0001")
-    assert fetched["status"] == "New"
+    assert fetched["status"] == "Open"
+    assert fetched["raw_state"] == "1"
 
     synced = sync_support_task("SN-MOCK-0001", follow_up_notes="Coordinator reached out.")
     assert synced["status"] == "In Progress"
+    assert synced["raw_state"] == "2"
+    assert synced["state_label"] == "Work in Progress"
     assert synced["follow_up_notes"] == "Coordinator reached out."
+
+
+def test_servicenow_state_mapping_and_live_correlation_recovery(monkeypatch):
+    from backend.integrations.servicenow import map_servicenow_state
+
+    assert map_servicenow_state("-5") == ("Pending", "-5", "Pending")
+    assert map_servicenow_state("1") == ("Open", "1", "Open")
+    assert map_servicenow_state("2") == ("In Progress", "2", "Work in Progress")
+    assert map_servicenow_state("3") == ("Resolved", "3", "Closed Complete")
+    assert map_servicenow_state("4") == ("Closed Incomplete", "4", "Closed Incomplete")
+    assert map_servicenow_state("7") == ("Closed Skipped", "7", "Closed Skipped")
+    assert map_servicenow_state("99")[0] == "Unknown (99)"
+
+    monkeypatch.setenv("SERVICENOW_MODE", "live")
+    monkeypatch.setenv("SERVICENOW_INSTANCE_URL", "https://example.service-now.com")
+    monkeypatch.setenv("SERVICENOW_USERNAME", "sentio_api_user")
+    monkeypatch.setenv("SERVICENOW_PASSWORD", "test-only-placeholder")
+
+    # Simulate pre-check returning empty, POST returning 400 (Business Rule rejection),
+    # and recovery GET returning the existing record by u_correlation_id
+    empty_get = MagicMock()
+    empty_get.json.return_value = {"result": []}
+    empty_get.raise_for_status.return_value = None
+
+    recovered_get = MagicMock()
+    recovered_get.json.return_value = {
+        "result": [
+            {
+                "number": "SNT0001099",
+                "sys_id": "rec999sysid",
+                "u_student_id": "DEMO-STU-02",
+                "u_assigned_department": "Financial Aid",
+                "u_correlation_id": "corr-abc",
+                "state": "2",
+            }
+        ]
+    }
+    recovered_get.raise_for_status.return_value = None
+
+    rejected_post = MagicMock()
+    rejected_post.status_code = 400
+
+    with (
+        patch("backend.integrations.servicenow.client.requests.get", side_effect=[empty_get, recovered_get]),
+        patch("backend.integrations.servicenow.client.requests.post", return_value=rejected_post),
+    ):
+        res = create_support_task(
+            {
+                "student_id": "DEMO-STU-02",
+                "alert_id": "ALERT-CONCURRENT",
+                "suggested_department": "Financial Aid",
+                "recommended_support_action": "Concurrent test",
+                "approved_by_coordinator": True,
+            }
+        )
+    assert res["task_id"] == "SNT0001099"
+    assert res["status"] == "In Progress"
+    assert res["duplicate_prevented"] is True
 
 
 def test_servicenow_live_mode_mocked_http(monkeypatch):
     monkeypatch.setenv("SERVICENOW_MODE", "live")
     monkeypatch.setenv("SERVICENOW_INSTANCE_URL", "https://example.service-now.com")
     monkeypatch.setenv("SERVICENOW_USERNAME", "sentio_api_user")
-    monkeypatch.setenv("SERVICENOW_PASSWORD", "dummy-pass")
+    monkeypatch.setenv("SERVICENOW_PASSWORD", "test-only-placeholder")
+
+    mock_get_empty = MagicMock()
+    mock_get_empty.json.return_value = {"result": []}
+    mock_get_empty.raise_for_status.return_value = None
 
     mock_post_resp = MagicMock()
+    mock_post_resp.status_code = 201
     mock_post_resp.json.return_value = {
         "result": {
             "number": "SNT0001001",
             "sys_id": "abc123sysid",
             "u_assigned_department": "Financial Aid",
             "short_description": "Escalate emergency bursary review",
-            "state": "New",
+            "state": "1",
         }
     }
     mock_post_resp.raise_for_status.return_value = None
 
-    with patch("backend.integrations.servicenow.client.requests.post", return_value=mock_post_resp):
+    with (
+        patch("backend.integrations.servicenow.client.requests.get", return_value=mock_get_empty),
+        patch("backend.integrations.servicenow.client.requests.post", return_value=mock_post_resp),
+    ):
         task = create_support_task(
             {
                 "student_id": "DEMO-STU-02",
@@ -230,6 +299,7 @@ def test_servicenow_live_mode_mocked_http(monkeypatch):
             }
         )
     assert task["task_id"] == "SNT0001001"
+    assert task["status"] == "Open"
     assert task["mode"] == "live"
     assert task["simulated"] is False
 

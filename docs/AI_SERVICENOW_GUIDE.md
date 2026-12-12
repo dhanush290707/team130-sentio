@@ -33,10 +33,10 @@ sequenceDiagram
 
     C->>BE: Approves Explainable Alert
     BE->>SN: create_support_task(approved_by_coordinator=True)
-    SN->>FD: Create u_sentio_support_task record
-    FD->>FD: Route to assigned department group
+    SN->>FD: Create x_2345835_sentio_support_task (u_correlation_id)
+    FD->>FD: Route to assigned department group & set state=2
     BE->>SN: get_support_task_status / sync_support_task
-    SN-->>BE: Updated status & follow-up notes
+    SN-->>BE: Updated status, assignment_group & follow-up notes
 ```
 
 ---
@@ -62,7 +62,7 @@ sequenceDiagram
 - **Nemotron Client (`backend/integrations/nvidia/nemotron_client.py`):** Uses `NVIDIA_API_KEY`, `NVIDIA_BASE_URL`, `NVIDIA_MODEL` with 15s timeout, 1 retry, Pydantic validation, and deterministic fallback.
 - **RAG Engine (`backend/rag/retriever.py`):** Indexes `backend/data/knowledge_base/university_resources.json` in FAISS `IndexFlatIP`; returns empty list + safe fallback if no resource meets `min_score=0.05`.
 - **Explainable Engine (`backend/ml/explainable_engine.py`):** Clearly separates `student_reported_facts`, `rule_based_observations`, `ml_demonstration_results`, and `ai_generated_recommendations`. Always sets `human_review_status="pending_coordinator_review"`.
-- **ServiceNow Client (`backend/integrations/servicenow/client.py`):** Identical interface for `SERVICENOW_MODE=mock` and `SERVICENOW_MODE=live`, enforcing `approved_by_coordinator=True` and duplicate task prevention.
+- **ServiceNow Client (`backend/integrations/servicenow/client.py`):** Identical interface for `SERVICENOW_MODE=mock` and `SERVICENOW_MODE=live` targeting scoped table `x_2345835_sentio_support_task`, enforcing `approved_by_coordinator=True`, persistent `u_correlation_id` deduplication, and ServiceNow state mapping (`-5` Pending, `1` Open, `2` In Progress, `3` Resolved, `4` Closed Incomplete, `7` Closed Skipped).
 
 ---
 
@@ -84,4 +84,4 @@ pipenv run pytest -v backend/tests/test_ai_servicenow_module.py
 
 - Synthetic dataset and knowledge base represent simulated university workflows for competition demonstration.
 - Mock mode stores tasks in-memory per process; the Backend developer handles persistent PostgreSQL storage.
-- Live ServiceNow mode requires configuring `u_sentio_support_task` and Flow Designer on the PDI (see [SERVICENOW_BUILD_AGENT_PROMPT.md](./SERVICENOW_BUILD_AGENT_PROMPT.md)).
+- Live ServiceNow mode targets scoped table `x_2345835_sentio_support_task` with Business Rule `"Sentio Enforce Unique Correlation ID"` and Flow Designer `"Sentio Department Routing"`. Note: if ServiceNow lacks a database-level unique index on `u_correlation_id`, extreme sub-millisecond concurrent POSTs rely on PostgreSQL `support_actions.alert_id` uniqueness plus Business Rule recovery.
