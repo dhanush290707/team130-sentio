@@ -4,8 +4,18 @@ verify_ssl = true
 name = "pypi"
 
 [packages]
+pandas = "*"
+numpy = "*"
+scikit-learn = "*"
+openai = "*"
+faiss-cpu = "*"
+requests = "*"
+python-dotenv = "*"
+pydantic = "*"
+transformers = "*"
 
 [dev-packages]
+pytest = "*"
 
 [requires]
 python_version = "3.13"

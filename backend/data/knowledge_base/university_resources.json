@@ -1,0 +1,72 @@
+[
+  {
+    "resource_id": "KB-RES-001",
+    "title": "Central Academic Advising & Extension Coordination",
+    "department": "Academic Advising",
+    "category": "academic_support",
+    "description": "Provides 1-on-1 academic planning, coursework load adjustments, and coordinated deadline extension requests across all 12 university departments. Students experiencing coursework backlogs or repeated unanswered department inquiries can be routed here for single-point coordination.",
+    "eligibility": "All enrolled undergraduate and graduate students.",
+    "sla_target": "Initial coordinator outreach within 48 business hours.",
+    "limitations": "Cannot grant medical waivers without documentation; refers specialized accommodation needs to Accessibility Services."
+  },
+  {
+    "resource_id": "KB-RES-002",
+    "title": "Peer Mentoring & Quantitative Tutoring Center",
+    "department": "Peer Mentoring & Tutoring",
+    "category": "mentoring_programs",
+    "description": "Offers drop-in and scheduled peer tutoring for STEM, Economics, Data Structures, Calculus, and writing-intensive courses, plus upper-year student peer mentoring for study-plan organization and transition support.",
+    "eligibility": "All undergraduate students; priority matching for Year 1 and Year 2 students.",
+    "sla_target": "Tutor matching within 3 business days.",
+    "limitations": "Peer tutors do not grade assignments or provide formal academic accommodations."
+  },
+  {
+    "resource_id": "KB-RES-003",
+    "title": "Student Wellbeing & Early Outreach Desk",
+    "department": "Student Wellbeing",
+    "category": "wellbeing_resources",
+    "description": "Non-clinical wellbeing check-ins, stress-management workshops, and care navigation to connect students with campus support without waiting 3 weeks for specialized counseling appointments. Helps students navigate fragmented campus offices.",
+    "eligibility": "All enrolled students.",
+    "sla_target": "Same-day or next-business-day triage check-in for coordinator-approved referrals.",
+    "limitations": "Not an emergency or clinical mental-health service; does not provide medical diagnoses or crisis intervention."
+  },
+  {
+    "resource_id": "KB-RES-004",
+    "title": "Emergency Student Bursary & Financial Aid Office",
+    "department": "Financial Aid",
+    "category": "financial_assistance",
+    "description": "Administers short-term emergency grants, textbook vouchers, and living-cost bursaries when unexpected financial hardship affects academic participation. Tracks pending financial aid applications and escalates stalled reviews.",
+    "eligibility": "Enrolled students experiencing sudden financial disruption or textbook/housing insecurity.",
+    "sla_target": "Emergency aid review within 5 business days.",
+    "limitations": "Requires brief financial impact statement; cannot cover full tuition balances."
+  },
+  {
+    "resource_id": "KB-RES-005",
+    "title": "Accessibility & Exam Accommodations Office",
+    "department": "Accessibility Services",
+    "category": "accessibility_services",
+    "description": "Single intake point for quiet-room testing, extended exam time, note-taking support, and learning accommodations across all academic faculties, eliminating the need for students to contact multiple departments separately.",
+    "eligibility": "Students with documented disabilities, temporary injuries, or pending accommodation assessments.",
+    "sla_target": "Intake appointment within 4 business days.",
+    "limitations": "Formal exam adjustments require documentation review; interim temporary arrangements may be coordinated with faculty."
+  },
+  {
+    "resource_id": "KB-RES-006",
+    "title": "University Multi-Department Support Routing Policy",
+    "department": "Student Wellbeing",
+    "category": "policies_and_procedures",
+    "description": "Policy governing cross-department support coordination: any support request unresolved for more than 7 days, or any student submitting 2+ uncoordinated requests across departments, should be surfaced to the Student Wellbeing Coordinator for human review and unified ServiceNow task routing.",
+    "eligibility": "Applies to all 12 academic and student-support departments.",
+    "sla_target": "Coordinator review required before automated departmental task assignment.",
+    "limitations": "AI-generated alerts are advisory only; explicit coordinator approval is mandatory before creating ServiceNow tasks."
+  },
+  {
+    "resource_id": "KB-RES-007",
+    "title": "Consent-Based Academic Engagement Review Procedure",
+    "department": "Academic Advising",
+    "category": "policies_and_procedures",
+    "description": "Defines ethical use of LMS login frequency and attendance indicators: engagement metrics are only evaluated when consent_engagement_tracking is enabled and are used strictly to offer timely academic support rather than punitive monitoring.",
+    "eligibility": "Students who opted in to consent-based engagement tracking.",
+    "sla_target": "Supportive outreach offered only alongside coordinator review.",
+    "limitations": "Engagement drops alone are never treated as clinical or psychological indicators."
+  }
+]
