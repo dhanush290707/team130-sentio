@@ -38,6 +38,8 @@ build/
 *.onnx
 *.faiss
 *.index
+*.db
+*.sqlite3
 
 # OS & Editor files
 .DS_Store

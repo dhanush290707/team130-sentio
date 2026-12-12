@@ -13,6 +13,13 @@ requests = "*"
 python-dotenv = "*"
 pydantic = "*"
 transformers = "*"
+fastapi = "*"
+uvicorn = {extras = ["standard"], version = "*"}
+pydantic-settings = "*"
+sqlalchemy = "*"
+alembic = "*"
+psycopg = {extras = ["binary"], version = "*"}
+httpx = "*"
 
 [dev-packages]
 pytest = "*"

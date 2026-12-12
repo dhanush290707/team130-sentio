@@ -210,6 +210,7 @@ def test_9_servicenow_mock() -> bool:
         return (
             conn["simulated"] is True
             and created["simulated"] is True
+            and created["status"] == "Open"
             and dup["duplicate_prevented"] is True
             and fetched["status"] == "In Progress"
         )
@@ -221,17 +222,25 @@ def test_9_servicenow_mock() -> bool:
 
 
 def test_10_servicenow_live() -> bool:
-    from backend.integrations.servicenow import check_servicenow_connection, create_support_task
+    from backend.integrations.servicenow import (
+        DEFAULT_TABLE_NAME,
+        check_servicenow_connection,
+        create_support_task,
+        sync_support_task,
+        verify_servicenow_permissions_readonly,
+    )
 
     has_url = bool(os.getenv("SERVICENOW_INSTANCE_URL", "").strip())
     has_user = bool(os.getenv("SERVICENOW_USERNAME", "").strip())
-    has_pass = bool(os.getenv("SERVICENOW_PASSWORD", "").strip())
+    has_auth = bool(os.getenv("SERVICENOW_PASSWORD", "").strip())
+    table_name = os.getenv("SERVICENOW_TABLE", DEFAULT_TABLE_NAME).strip() or DEFAULT_TABLE_NAME
     _pp("ServiceNow Live Config Check (Secrets Hidden)", {
-        "SERVICENOW_INSTANCE_URL_configured": has_url,
-        "SERVICENOW_USERNAME_configured": has_user,
-        "SERVICENOW_PASSWORD_configured": has_pass,
+        "instance_url_configured": has_url,
+        "username_configured": has_user,
+        "auth_configured": has_auth,
+        "table": table_name,
     })
-    if not (has_url and has_user and has_pass):
+    if not (has_url and has_user and has_auth):
         print("Missing ServiceNow credentials in .env; cannot perform live connectivity test.")
         return False
 
@@ -239,27 +248,61 @@ def test_10_servicenow_live() -> bool:
     os.environ["SERVICENOW_MODE"] = "live"
     try:
         conn = check_servicenow_connection()
-        _pp("Live Connection Result", conn)
+        _pp("1. Live Connection Result", conn)
         if not conn.get("connected") or conn.get("simulated"):
             return False
+
+        perms = verify_servicenow_permissions_readonly()
+        _pp("2. Read-Only Permission Inspection", perms)
+
+        unapproved_blocked = False
+        try:
+            create_support_task({
+                "student_id": "DEMO-STU-UNAPPROVED",
+                "suggested_department": "Academic Advising",
+                "recommended_support_action": "Should be rejected",
+                "approved_by_coordinator": False,
+            })
+        except ValueError:
+            unapproved_blocked = True
+        _pp("3. Unapproved Task Rejection Check", {"rejected": unapproved_blocked})
 
         confirm = input(
             "\nOptional: Create a synthetic test record in the live ServiceNow PDI? "
             "(type 'yes' to confirm, anything else to skip): "
         ).strip().lower()
         if confirm == "yes":
-            task = create_support_task({
+            payload = {
                 "student_id": "DEMO-STU-LIVE-TEST",
                 "alert_id": f"LIVE-TEST-{int(time.time())}",
                 "suggested_department": "Academic Advising",
-                "recommended_support_action": "Synthetic connectivity test from Sentio test_module.py",
+                "recommended_support_action": "Synthetic connectivity & workflow test from Sentio test_module.py",
                 "operational_priority": "low",
                 "approved_by_coordinator": True,
+            }
+            task = create_support_task(payload)
+            _pp("4. Created Live ServiceNow Record", task)
+
+            dup = create_support_task(payload)
+            _pp("5. Duplicate Prevention Check", {
+                "task_id": dup.get("task_id"),
+                "correlation_id": dup.get("correlation_id"),
+                "duplicate_prevented": dup.get("duplicate_prevented"),
             })
-            _pp("Created Live ServiceNow Record", task)
-            return task.get("simulated") is False and bool(task.get("task_id"))
-        print("Skipped live record creation; read-only connectivity verified.")
-        return True
+
+            synced = sync_support_task(
+                task["task_id"],
+                follow_up_notes="Verified follow-up note update via test_module.py.",
+                wait_for_workflow_seconds=2.5,
+            )
+            _pp("6. Synced Record (Workflow & Follow-Up Notes)", synced)
+            return (
+                task.get("simulated") is False
+                and bool(task.get("task_id"))
+                and dup.get("duplicate_prevented") is True
+            )
+        print("Skipped live record creation; read-only connectivity & permissions verified.")
+        return perms.get("sentio_table_accessible", False) and unapproved_blocked
     finally:
         if prev_mode is None:
             os.environ.pop("SERVICENOW_MODE", None)
@@ -293,8 +336,8 @@ def test_11_end_to_end_pipeline() -> bool:
 
 
 def test_12_run_all_automated() -> bool:
-    cmd = [sys.executable, "-m", "pytest", "-v", "backend/tests/test_ai_servicenow_module.py"]
-    _pp("Executing Automated Test Suite", " ".join(cmd))
+    cmd = [sys.executable, "-m", "pytest", "-v", "backend/tests"]
+    _pp("Executing Complete Automated Test Suite", " ".join(cmd))
     proc = subprocess.run(cmd, check=False)
     return proc.returncode == 0
 
