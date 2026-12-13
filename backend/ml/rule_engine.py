@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from backend.ml.historical_analysis import analyze_engagement_history
+
 
 @dataclass(frozen=True)
 class RuleConfig:
@@ -18,16 +20,23 @@ class RuleConfig:
         delay_days_threshold: Minimum days waiting on an unresolved request before
             flagging a service-delivery delay (well ahead of the 21-day bottleneck).
         engagement_drop_pct_threshold: Minimum percentage drop in consent-based LMS
-            activity compared to the 4-week baseline.
+            activity compared to the student's individual baseline.
         attendance_drop_threshold: Minimum absolute drop in consent-based attendance
-            rate (0.0-1.0 scale) compared to the 4-week baseline.
+            rate (0.0-1.0 scale) compared to the student's individual baseline.
+        assignment_drop_threshold: Minimum absolute drop in assignment completion rate
+            (0.0-1.0 scale) compared to the student's individual baseline.
+        min_weeks_observed: Minimum valid weeks required before evaluating engagement trends.
+        sustained_decline_weeks: Consecutive recent weeks required to confirm a sustained decline.
     """
 
     repeated_requests_threshold: int = 2
     unresolved_requests_threshold: int = 1
     delay_days_threshold: int = 7
-    engagement_drop_pct_threshold: float = 30.0
-    attendance_drop_threshold: float = 0.15
+    engagement_drop_pct_threshold: float = 25.0
+    attendance_drop_threshold: float = 0.12
+    assignment_drop_threshold: float = 0.15
+    min_weeks_observed: int = 4
+    sustained_decline_weeks: int = 2
 
 
 def evaluate_rules(
@@ -162,46 +171,44 @@ def evaluate_rules(
             }
         )
 
-    # 5. Changes in consent-based engagement information
-    if student_data.get("consent_engagement_tracking"):
-        eng = student_data.get("engagement_history") or {}
-        drop_pct = float(eng.get("engagement_drop_pct") or 0.0)
-        att_curr = eng.get("attendance_rate_current")
-        att_avg = eng.get("attendance_rate_4wk_avg")
-        att_drop = (
-            round(float(att_avg) - float(att_curr), 2)
-            if att_curr is not None and att_avg is not None
-            else 0.0
+    # 5. Sustained changes in consent-based engagement information
+    history_analysis = analyze_engagement_history(
+        student_data,
+        min_weeks_observed=cfg.min_weeks_observed,
+        sustained_weeks=cfg.sustained_decline_weeks,
+        lms_drop_pct_threshold=cfg.engagement_drop_pct_threshold,
+        attendance_drop_threshold=cfg.attendance_drop_threshold,
+        assignment_drop_threshold=cfg.assignment_drop_threshold,
+    )
+    if (
+        history_analysis["consent_granted"]
+        and history_analysis["sufficient_history"]
+        and history_analysis["sustained_decline"]
+    ):
+        obs = list(history_analysis["declining_signals"])
+        obs.append(
+            f"Observation completeness: {history_analysis['observation_completeness']:.0%} "
+            f"({history_analysis['available_weeks_count']}/{history_analysis['total_weeks']} weeks)."
         )
+        timestamps = [
+            ts for ts in history_analysis.get("observed_week_dates", [])[-cfg.sustained_decline_weeks :] if ts
+        ] + [c["timestamp"] for c in checkins if c.get("timestamp")]
 
-        if (
-            drop_pct >= cfg.engagement_drop_pct_threshold
-            or att_drop >= cfg.attendance_drop_threshold
-        ):
-            obs: list[str] = []
-            if drop_pct >= cfg.engagement_drop_pct_threshold:
-                obs.append(
-                    f"Consent-based LMS activity dropped {drop_pct:.1f}% vs 4-week average "
-                    f"({eng.get('lms_logins_current_week')} vs {eng.get('lms_logins_4wk_avg')} logins/wk)."
-                )
-            if att_drop >= cfg.attendance_drop_threshold:
-                obs.append(
-                    f"Consent-based attendance dropped by {att_drop:.0%} "
-                    f"({att_curr:.0%} vs {att_avg:.0%} 4-week average)."
-                )
-            triggered.append(
-                {
-                    "rule_id": "RULE_CONSENT_ENGAGEMENT_CHANGE",
-                    "reason": "Notable change observed in consent-based academic engagement metrics.",
-                    "supporting_observations": obs,
-                    "timestamps": [
-                        c["timestamp"] for c in checkins if c.get("timestamp")
-                    ],
-                    "suggested_next_action": (
-                        "Use engagement change strictly as supportive context during "
-                        "coordinator check-in; do not treat as a standalone risk judgment."
-                    ),
-                }
-            )
+        triggered.append(
+            {
+                "rule_id": "RULE_CONSENT_ENGAGEMENT_CHANGE",
+                "reason": (
+                    "Sustained multi-week decline observed in consent-based academic "
+                    "engagement relative to the student's individual baseline."
+                ),
+                "supporting_observations": obs,
+                "timestamps": timestamps,
+                "suggested_next_action": (
+                    "Offer a voluntary, non-punitive academic advising or peer tutoring "
+                    "check-in after coordinator review; engagement changes alone do not "
+                    "indicate underlying personal or clinical causes."
+                ),
+            }
+        )
 
     return triggered

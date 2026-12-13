@@ -12,6 +12,7 @@ from typing import Any
 from backend.data.demo_scenarios import get_demo_scenario
 from backend.integrations.nvidia.nemotron_client import summarize_feedback_and_observations
 from backend.ml import detect_early_warnings
+from backend.ml.historical_analysis import analyze_engagement_history
 from backend.nlp.feedback_analyzer import analyze_feedback
 from backend.rag.retriever import generate_recommendation
 
@@ -88,6 +89,7 @@ def generate_explainable_alert(student_data: dict[str, Any]) -> dict[str, Any]:
     checkins = student_data.get("voluntary_checkins") or []
     latest_feedback = checkins[-1].get("feedback_text", "") if checkins else ""
     feedback_analysis = analyze_feedback(latest_feedback)
+    historical_analysis = analyze_engagement_history(student_data)
 
     student_reported_facts = {
         "latest_feedback_text": feedback_analysis["cleaned_text"],
@@ -108,6 +110,7 @@ def generate_explainable_alert(student_data: dict[str, Any]) -> dict[str, Any]:
             | set(feedback_analysis.get("requested_assistance", []))
         ),
         "contextual_sentiment": feedback_analysis["contextual_sentiment"],
+        "historical_engagement_analysis": historical_analysis,
     }
 
     information_sources = ["Voluntary Student Check-Ins", "Support Request History"]
