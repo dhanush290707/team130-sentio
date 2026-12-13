@@ -118,6 +118,7 @@ def modify_recommendation(
     alert_id: str,
     patch: RecommendationPatchRequest,
     demo_session_id: str | None = None,
+    actor: str = "coordinator",
 ) -> RecommendationOut:
     alert = _get_alert_or_404(db, alert_id, demo_session_id=demo_session_id)
     if alert.human_review_status != "pending_coordinator_review":
@@ -145,7 +146,7 @@ def modify_recommendation(
         entity_type="recommendation",
         entity_id=alert.alert_code,
         action="recommendation_modified",
-        actor="coordinator",
+        actor=actor,
         details={"suggested_department": rec.suggested_department},
         demo_session_id=demo_session_id,
     )
@@ -161,6 +162,8 @@ async def approve_alert(
     alert_id: str,
     coordinator_notes: str | None = None,
     demo_session_id: str | None = None,
+    actor: str = "coordinator",
+    actor_role: str = "coordinator",
 ) -> AlertApproveResponse:
     alert = _get_alert_or_404(db, alert_id, demo_session_id=demo_session_id)
     if alert.human_review_status in {"dismissed", "superseded"}:
@@ -185,8 +188,12 @@ async def approve_alert(
         entity_type="alert",
         entity_id=alert.alert_code,
         action="alert_approved",
-        actor="coordinator",
-        details={"coordinator_notes": alert.coordinator_notes or ""},
+        actor=actor,
+        details={
+            "coordinator_username": actor,
+            "coordinator_role": actor_role,
+            "coordinator_notes": alert.coordinator_notes or "",
+        },
         demo_session_id=demo_session_id,
     )
     db.commit()
@@ -196,6 +203,7 @@ async def approve_alert(
         alert,
         demo_session_id=demo_session_id,
         coordinator_notes=coordinator_notes,
+        actor=actor,
     )
 
     refreshed_alert = _get_alert_or_404(db, alert.id, demo_session_id=demo_session_id)
@@ -212,6 +220,8 @@ def dismiss_alert(
     alert_id: str,
     coordinator_notes: str,
     demo_session_id: str | None = None,
+    actor: str = "coordinator",
+    actor_role: str = "coordinator",
 ) -> AlertDetail:
     alert = _get_alert_or_404(db, alert_id, demo_session_id=demo_session_id)
     if alert.human_review_status != "pending_coordinator_review":
@@ -229,8 +239,12 @@ def dismiss_alert(
         entity_type="alert",
         entity_id=alert.alert_code,
         action="alert_dismissed",
-        actor="coordinator",
-        details={"coordinator_notes": alert.coordinator_notes},
+        actor=actor,
+        details={
+            "coordinator_username": actor,
+            "coordinator_role": actor_role,
+            "coordinator_notes": alert.coordinator_notes,
+        },
         demo_session_id=demo_session_id,
     )
     db.commit()

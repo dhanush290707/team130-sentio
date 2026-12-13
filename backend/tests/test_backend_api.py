@@ -13,6 +13,7 @@ from sqlalchemy.pool import StaticPool
 from backend.database import Base, get_db
 from backend.integrations.servicenow import reset_mock_store
 from backend.main import app
+from backend.services.auth_service import provision_coordinator_account, reset_login_rate_limits
 from backend.services.seeding import seed_cohort_for_session
 
 TEST_ENGINE = create_engine(
@@ -34,20 +35,33 @@ def _override_get_db():
 @pytest.fixture(autouse=True)
 def _setup_test_db():
     reset_mock_store()
+    reset_login_rate_limits()
     Base.metadata.drop_all(bind=TEST_ENGINE)
     Base.metadata.create_all(bind=TEST_ENGINE)
     db = TestingSessionLocal()
     seed_cohort_for_session(db, demo_session_id=None, num_students=12, seed=42)
+    provision_coordinator_account(
+        db,
+        username="test_coord",
+        display_name="Test Coordinator",
+        password="StrongTestPassword!123",
+        role="coordinator",
+    )
     db.close()
 
     app.dependency_overrides[get_db] = _override_get_db
-    with patch(
-        "backend.integrations.nvidia.nemotron_client._call_nemotron_json",
-        return_value=(None, "mocked_for_test"),
+    with (
+        patch("backend.main.engine", TEST_ENGINE),
+        patch("backend.main.SessionLocal", TestingSessionLocal),
+        patch(
+            "backend.integrations.nvidia.nemotron_client._call_nemotron_json",
+            return_value=(None, "mocked_for_test"),
+        ),
     ):
         yield
     app.dependency_overrides.clear()
     reset_mock_store()
+    reset_login_rate_limits()
 
 
 @pytest.fixture()
@@ -56,7 +70,19 @@ def client():
         yield tc
 
 
-def test_health_and_baseline_endpoints(client: TestClient):
+@pytest.fixture()
+def auth_client(client: TestClient) -> tuple[TestClient, dict[str, str]]:
+    res = client.post(
+        "/api/auth/login",
+        json={"username": "test_coord", "password": "StrongTestPassword!123"},
+    )
+    assert res.status_code == 200
+    csrf_token = res.json()["user"]["csrf_token"]
+    return client, {"X-CSRF-Token": csrf_token}
+
+
+def test_health_and_baseline_endpoints(auth_client: tuple[TestClient, dict[str, str]]):
+    client, _ = auth_client
     health = client.get("/api/health")
     assert health.status_code == 200
     assert health.json()["status"] == "healthy"
@@ -72,7 +98,10 @@ def test_health_and_baseline_endpoints(client: TestClient):
     assert detail.json()["student_id"] == first_id
 
 
-def test_alert_lifecycle_modify_approve_sync_and_invalid_transitions(client: TestClient):
+def test_alert_lifecycle_modify_approve_sync_and_invalid_transitions(
+    auth_client: tuple[TestClient, dict[str, str]],
+):
+    client, csrf_headers = auth_client
     alerts = client.get("/api/alerts?status=pending_coordinator_review")
     assert alerts.status_code == 200
     assert alerts.json()["total"] >= 1
@@ -82,6 +111,7 @@ def test_alert_lifecycle_modify_approve_sync_and_invalid_transitions(client: Tes
     # Modify recommendation
     patch_res = client.patch(
         f"/api/alerts/{alert_id}/recommendation",
+        headers=csrf_headers,
         json={
             "suggested_department": "Academic Advising",
             "recommended_support_action": "Schedule priority advisor check-in within 48 hours.",
@@ -93,6 +123,7 @@ def test_alert_lifecycle_modify_approve_sync_and_invalid_transitions(client: Tes
     # Approve alert -> creates ServiceNow mock task
     approve_res = client.post(
         f"/api/alerts/{alert_id}/approve",
+        headers=csrf_headers,
         json={"coordinator_notes": "Approved for immediate outreach."},
     )
     assert approve_res.status_code == 200
@@ -104,12 +135,13 @@ def test_alert_lifecycle_modify_approve_sync_and_invalid_transitions(client: Tes
     action_id = body["support_action"]["id"]
 
     # Duplicate approval must fail with 409
-    dup_approve = client.post(f"/api/alerts/{alert_id}/approve")
+    dup_approve = client.post(f"/api/alerts/{alert_id}/approve", headers=csrf_headers)
     assert dup_approve.status_code == 409
 
     # Dismissing an already approved alert must fail with 409
     dismiss_res = client.post(
         f"/api/alerts/{alert_id}/dismiss",
+        headers=csrf_headers,
         json={"coordinator_notes": "Too late"},
     )
     assert dismiss_res.status_code == 409
@@ -117,13 +149,17 @@ def test_alert_lifecycle_modify_approve_sync_and_invalid_transitions(client: Tes
     # Sync support action
     sync_res = client.post(
         f"/api/support-actions/{action_id}/sync",
+        headers=csrf_headers,
         json={"follow_up_notes": "Student contacted."},
     )
     assert sync_res.status_code == 200
     assert sync_res.json()["status"] == "In Progress"
 
 
-def test_external_servicenow_failure_preserves_approval_and_allows_retry(client: TestClient):
+def test_external_servicenow_failure_preserves_approval_and_allows_retry(
+    auth_client: tuple[TestClient, dict[str, str]],
+):
+    client, csrf_headers = auth_client
     alerts = client.get("/api/alerts?status=pending_coordinator_review").json()
     alert_id = alerts["items"][0]["id"]
 
@@ -131,7 +167,7 @@ def test_external_servicenow_failure_preserves_approval_and_allows_retry(client:
         "backend.services.servicenow_service.create_support_task",
         side_effect=RuntimeError("ServiceNow timeout"),
     ):
-        fail_res = client.post(f"/api/alerts/{alert_id}/approve")
+        fail_res = client.post(f"/api/alerts/{alert_id}/approve", headers=csrf_headers)
 
     assert fail_res.status_code == 200
     assert fail_res.json()["alert"]["human_review_status"] == "approved"
@@ -139,20 +175,21 @@ def test_external_servicenow_failure_preserves_approval_and_allows_retry(client:
     assert "RuntimeError" in fail_res.json()["support_action"]["sync_error"]
 
     action_id = fail_res.json()["support_action"]["id"]
-    retry_res = client.post(f"/api/support-actions/{action_id}/retry")
+    retry_res = client.post(f"/api/support-actions/{action_id}/retry", headers=csrf_headers)
     assert retry_res.status_code == 200
     assert retry_res.json()["status"] == "Open"
     assert retry_res.json()["sync_error"] is None
     assert retry_res.json()["retry_count"] == 1
 
 
-def test_demo_session_isolation_end_to_end_and_reset(client: TestClient):
-    # Create two independent demo sessions
+def test_demo_session_isolation_end_to_end_and_reset(
+    auth_client: tuple[TestClient, dict[str, str]],
+):
+    client, csrf_headers = auth_client
     s1 = client.post("/api/demo/session").json()["session_token"]
     s2 = client.post("/api/demo/session").json()["session_token"]
     assert s1 != s2
 
-    # Run scenario in session 1
     run_res = client.post(
         "/api/demo/run",
         headers={"X-Demo-Session": s1},
@@ -162,17 +199,15 @@ def test_demo_session_isolation_end_to_end_and_reset(client: TestClient):
     assert run_res.json()["alert_generated"] is True
     demo_alert_id = run_res.json()["alert"]["id"]
 
-    # Session 2 must NOT be able to access Session 1's alert
     cross_access = client.get(
         f"/api/alerts/{demo_alert_id}",
         headers={"X-Demo-Session": s2},
     )
     assert cross_access.status_code == 404
 
-    # Approve in Session 1, sync, and check dashboard/impact
     app_res = client.post(
         f"/api/alerts/{demo_alert_id}/approve",
-        headers={"X-Demo-Session": s1},
+        headers={**csrf_headers, "X-Demo-Session": s1},
         json={"coordinator_notes": "Demo approval"},
     )
     assert app_res.status_code == 200
@@ -180,7 +215,7 @@ def test_demo_session_isolation_end_to_end_and_reset(client: TestClient):
 
     client.post(
         f"/api/support-actions/{action_id}/sync",
-        headers={"X-Demo-Session": s1},
+        headers={**csrf_headers, "X-Demo-Session": s1},
         json={"follow_up_notes": "Demo synced"},
     )
 
@@ -193,7 +228,6 @@ def test_demo_session_isolation_end_to_end_and_reset(client: TestClient):
     assert impact.json()["simulated"] is True
     assert impact.json()["coordinator_approved_actions"] == 1
 
-    # Reset Session 1
     reset_res = client.post("/api/demo/reset", headers={"X-Demo-Session": s1})
     assert reset_res.status_code == 200
     assert reset_res.json()["status"] == "reset_complete"
@@ -202,19 +236,20 @@ def test_demo_session_isolation_end_to_end_and_reset(client: TestClient):
     assert dash_after.json()["approved_alerts"] == 0
 
 
-def test_demo_session_datetime_cleanup_expired_and_invalid_headers(client: TestClient):
+def test_demo_session_datetime_cleanup_expired_and_invalid_headers(
+    auth_client: tuple[TestClient, dict[str, str]],
+):
     from datetime import datetime, timedelta, timezone
     from sqlalchemy import select
     from backend.models import DemoSession
     from backend.services.demo_service import cleanup_expired_sessions
 
-    # 1. Repeated session creation must succeed
+    client, _ = auth_client
     r1 = client.post("/api/demo/session")
     r2 = client.post("/api/demo/session")
     assert r1.status_code == 200
     assert r2.status_code == 200
 
-    # 2. Insert an expired session, load it into the ORM identity map, and run cleanup
     db = TestingSessionLocal()
     try:
         expired_token = "expired-test-token-123"
@@ -227,7 +262,6 @@ def test_demo_session_datetime_cleanup_expired_and_invalid_headers(client: TestC
         db.add(expired_session)
         db.commit()
 
-        # Load into identity map before cleanup (reproduces SQLAlchemy evaluate bug)
         loaded = db.execute(
             select(DemoSession).where(DemoSession.session_token == expired_token)
         ).scalar_one()
@@ -238,7 +272,6 @@ def test_demo_session_datetime_cleanup_expired_and_invalid_headers(client: TestC
     finally:
         db.close()
 
-    # 3. Missing / invalid / expired X-Demo-Session headers must return 401
     assert client.post("/api/demo/run", json={"scenario_id": "normal"}).status_code == 401
     assert client.post("/api/demo/reset").status_code == 401
     assert (
@@ -250,7 +283,6 @@ def test_demo_session_datetime_cleanup_expired_and_invalid_headers(client: TestC
         == 401
     )
 
-    # 4. Expired session validated via API must return 401
     db = TestingSessionLocal()
     try:
         exp_token_2 = "expired-api-token-456"
@@ -273,7 +305,6 @@ def test_demo_session_datetime_cleanup_expired_and_invalid_headers(client: TestC
     )
     assert exp_res.status_code == 401
 
-    # 5. Swagger / OpenAPI schema must expose X-Demo-Session header on demo endpoints
     openapi = client.get("/openapi.json").json()
     run_params = openapi["paths"]["/api/demo/run"]["post"]["parameters"]
     assert any(p["in"] == "header" and p["name"] == "X-Demo-Session" for p in run_params)
@@ -281,15 +312,53 @@ def test_demo_session_datetime_cleanup_expired_and_invalid_headers(client: TestC
     assert any(p["in"] == "header" and p["name"] == "X-Demo-Session" for p in reset_params)
 
 
-def test_proactive_8wk_history_serialized_through_api(client: TestClient):
-    # Verify student detail exposes 8-week weekly_observations
+def test_isolation_postgres_ddl_compatibility_and_idempotent_seeding():
+    from sqlalchemy import func, select
+    from sqlalchemy.dialects import postgresql
+    from sqlalchemy.schema import CreateTable
+    from backend.config import get_settings
+    from backend.models import EarlyWarningAlert, Student
+
+    assert get_settings().is_postgres is False
+
+    pg_dialect = postgresql.dialect()
+    compiled_tables = []
+    for table in Base.metadata.sorted_tables:
+        ddl = str(CreateTable(table).compile(dialect=pg_dialect))
+        assert table.name in ddl
+        compiled_tables.append(table.name)
+    assert "early_warning_alerts" in compiled_tables
+    assert "demo_sessions" in compiled_tables
+    assert "coordinator_users" in compiled_tables
+    assert "coordinator_sessions" in compiled_tables
+
+    db = TestingSessionLocal()
+    try:
+        before_students = db.execute(select(func.count(Student.id))).scalar_one()
+        before_alerts = db.execute(select(func.count(EarlyWarningAlert.id))).scalar_one()
+
+        seeded_s, seeded_a = seed_cohort_for_session(db, demo_session_id=None, num_students=12, seed=42)
+        assert seeded_s == 0
+        assert seeded_a == before_alerts
+
+        after_students = db.execute(select(func.count(Student.id))).scalar_one()
+        after_alerts = db.execute(select(func.count(EarlyWarningAlert.id))).scalar_one()
+        assert after_students == before_students
+        assert after_alerts == before_alerts
+    finally:
+        db.close()
+
+
+def test_proactive_8wk_history_serialized_through_api(
+    auth_client: tuple[TestClient, dict[str, str]],
+):
+    client, _ = auth_client
     students = client.get("/api/students").json()["items"]
     detail = client.get(f"/api/students/{students[0]['student_id']}").json()
     weekly = detail["engagement_history"].get("weekly_observations")
     assert isinstance(weekly, list)
     assert len(weekly) == 8
 
-    # Verify proactive sustained_engagement_decline scenario works end-to-end via Demo API
     token = client.post("/api/demo/session").json()["session_token"]
     run_res = client.post(
         "/api/demo/run",
@@ -303,9 +372,12 @@ def test_proactive_8wk_history_serialized_through_api(client: TestClient):
     assert "historical_engagement_analysis" in body["alert"]["student_reported_facts"]
 
 
-def test_historical_seed_support_actions_exposed_and_distinguishable_via_api(client: TestClient):
+def test_historical_seed_support_actions_exposed_and_distinguishable_via_api(
+    auth_client: tuple[TestClient, dict[str, str]],
+):
     from backend.data.update_synthetic_dataset import update_baseline_synthetic_dataset
 
+    client, csrf_headers = auth_client
     db = TestingSessionLocal()
     try:
         update_baseline_synthetic_dataset(db, num_students=100, seed=42, dry_run=False)
@@ -326,8 +398,7 @@ def test_historical_seed_support_actions_exposed_and_distinguishable_via_api(cli
     assert detail_res.status_code == 200
     assert detail_res.json()["mode"] == "historical_seed"
 
-    # Attempting to sync a seeded historical record without a ServiceNow task ID must return 409
-    sync_res = client.post(f"/api/support-actions/{first_id}/sync")
+    sync_res = client.post(f"/api/support-actions/{first_id}/sync", headers=csrf_headers)
     assert sync_res.status_code == 409
 
     dash = client.get("/api/dashboard").json()

@@ -46,6 +46,34 @@ class Settings(BaseSettings):
     # Demo & Security
     demo_session_ttl_minutes: int = 120
     rate_limit_requests_per_minute: int = 120
+    enable_demo_endpoints: bool | None = None
+
+    # Coordinator Authentication, Cookies & CSRF
+    session_cookie_name: str = "sentio_session"
+    csrf_cookie_name: str = "sentio_csrf"
+    csrf_header_name: str = "X-CSRF-Token"
+    session_ttl_minutes: int = 480
+    cookie_secure: bool | None = None
+    cookie_samesite: str = "lax"
+    login_rate_limit_attempts: int = 5
+    login_rate_limit_window_seconds: int = 300
+
+    @property
+    def effective_cookie_secure(self) -> bool:
+        if self.cookie_secure is not None:
+            return self.cookie_secure
+        return self.environment.strip().lower() == "production"
+
+    @property
+    def effective_cookie_samesite(self) -> str:
+        val = self.cookie_samesite.strip().lower()
+        return val if val in {"lax", "strict", "none"} else "lax"
+
+    @property
+    def demo_endpoints_enabled(self) -> bool:
+        if self.enable_demo_endpoints is not None:
+            return self.enable_demo_endpoints
+        return self.environment.strip().lower() != "production"
 
     @field_validator("cors_origins", mode="before")
     @classmethod

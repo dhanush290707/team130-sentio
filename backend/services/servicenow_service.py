@@ -46,6 +46,7 @@ async def create_or_retry_support_action(
     alert: EarlyWarningAlert,
     demo_session_id: str | None = None,
     coordinator_notes: str | None = None,
+    actor: str = "coordinator",
 ) -> SupportAction:
     """Create a ServiceNow task for an approved alert, preserving failure state for safe retry."""
     existing = db.execute(
@@ -119,7 +120,7 @@ async def create_or_retry_support_action(
             entity_type="support_action",
             entity_id=sn_result["task_id"],
             action="servicenow_task_created",
-            actor="coordinator",
+            actor=actor,
             details={
                 "alert_code": alert.alert_code,
                 "department": support_action.assigned_department,
@@ -199,6 +200,7 @@ async def sync_support_action_status(
     action_id: str,
     demo_session_id: str | None = None,
     follow_up_notes: str | None = None,
+    actor: str = "coordinator",
 ) -> SupportActionOut:
     row = db.execute(
         select(SupportAction).where(
@@ -256,7 +258,7 @@ async def sync_support_action_status(
         entity_type="support_action",
         entity_id=task_id,
         action="servicenow_task_synced",
-        actor="coordinator",
+        actor=actor,
         details={"new_status": row.status, "follow_up_notes": row.follow_up_notes},
         demo_session_id=demo_session_id,
     )
@@ -272,6 +274,7 @@ async def retry_failed_support_action(
     db: Session,
     action_id: str,
     demo_session_id: str | None = None,
+    actor: str = "coordinator",
 ) -> SupportActionOut:
     row = db.execute(
         select(SupportAction).where(
@@ -291,7 +294,9 @@ async def retry_failed_support_action(
         .where(EarlyWarningAlert.id == row.alert_id)
     ).scalar_one()
 
-    updated = await create_or_retry_support_action(db, alert, demo_session_id=demo_session_id)
+    updated = await create_or_retry_support_action(
+        db, alert, demo_session_id=demo_session_id, actor=actor
+    )
     out = serialize_support_action(updated, alert.student.student_id)
     assert out is not None
     return out

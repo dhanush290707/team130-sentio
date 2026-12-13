@@ -20,6 +20,7 @@ sqlalchemy = "*"
 alembic = "*"
 psycopg = {extras = ["binary"], version = "*"}
 httpx = "*"
+argon2-cffi = "*"
 
 [dev-packages]
 pytest = "*"

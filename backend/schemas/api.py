@@ -244,3 +244,26 @@ class ImpactResponse(BaseModel):
     total_alerts_processed: int
     coordinator_approved_actions: int
     comparisons: list[ImpactComparisonItem]
+
+
+class LoginRequest(BaseModel):
+    username: str = Field(..., min_length=2, max_length=80)
+    password: str = Field(..., min_length=1, max_length=256)
+
+
+class CoordinatorUserOut(BaseModel):
+    id: str
+    username: str
+    display_name: str
+    role: str
+    csrf_token: str
+    expires_at: datetime
+
+
+class LoginResponse(BaseModel):
+    user: CoordinatorUserOut
+    message: str = "Authenticated successfully."
+
+
+class LogoutResponse(BaseModel):
+    message: str = "Logged out successfully."

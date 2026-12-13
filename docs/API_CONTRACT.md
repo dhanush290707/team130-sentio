@@ -77,3 +77,24 @@
   - Response: `200 OK` (`DemoRunResponse`)
 - **`POST /api/demo/reset`** *(Requires `X-Demo-Session`)*
   - Response: `200 OK` (`DemoResetResponse`)
+
+
+---
+
+## 3. Coordinator Authentication, Cookies & CSRF (Render Topology)
+
+All operational endpoints (`/api/dashboard`, `/api/students`, `/api/alerts`, `/api/support-actions`, `/api/impact`) require an authenticated coordinator or reviewer session via HTTP-only cookie (`sentio_session`), and state-changing requests require the `X-CSRF-Token` header.
+
+- **Public Endpoints:** `GET /api/health`, `POST /api/auth/login`
+- **Auth Endpoints:**
+  - `POST /api/auth/login` — Body: `{"username": "...", "password": "..."}`. Sets HTTP-only `sentio_session` cookie + `sentio_csrf` cookie and returns `user` (with `csrf_token`). Rate-limited (`429` after 5 failed attempts in 5 minutes).
+  - `POST /api/auth/logout` — Requires `sentio_session` cookie + `X-CSRF-Token` header. Revokes session in DB and clears cookies.
+  - `GET /api/auth/me` — Returns current `CoordinatorUserOut` (`id`, `username`, `display_name`, `role`, `csrf_token`, `expires_at`).
+- **Demo Endpoints (`/api/demo/*`):** Disabled (`403 Forbidden`) when `ENVIRONMENT=production` unless `ENABLE_DEMO_ENDPOINTS=true`.
+- **Render Deployment Cookie & CORS Configuration:**
+  - If React frontend and FastAPI backend are hosted on different Render subdomains (e.g., `sentio-ui.onrender.com` and `sentio-api.onrender.com`), configure:
+    - `ENVIRONMENT=production`
+    - `CORS_ORIGINS=https://sentio-ui.onrender.com` (never `*` when credentials are enabled)
+    - `COOKIE_SECURE=true`
+    - `COOKIE_SAMESITE=none` *(required for cross-origin HTTPS cookies; use `lax` if hosted under the same domain)*
+    - `ENABLE_DEMO_ENDPOINTS=false`
