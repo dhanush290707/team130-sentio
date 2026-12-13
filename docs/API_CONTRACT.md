@@ -71,7 +71,7 @@
 
 ### Try Demo
 - **`POST /api/demo/session`** → `200 OK` (`{"session_token": "...", "expires_at": "...", "servicenow_mode": "mock", "seeded_students": 12, "seeded_alerts": ...}`)
-- **`GET /api/demo/scenarios`** → `200 OK` (list of 5 predefined scenarios)
+- **`GET /api/demo/scenarios`** → `200 OK` (list of 7 predefined scenarios including `sustained_engagement_decline` and `temporary_fluctuation`)
 - **`POST /api/demo/run`** *(Requires `X-Demo-Session`)*
   - Body: `{"scenario_id": "repeated_requests"}`
   - Response: `200 OK` (`DemoRunResponse`)

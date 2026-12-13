@@ -279,3 +279,57 @@ def test_demo_session_datetime_cleanup_expired_and_invalid_headers(client: TestC
     assert any(p["in"] == "header" and p["name"] == "X-Demo-Session" for p in run_params)
     reset_params = openapi["paths"]["/api/demo/reset"]["post"]["parameters"]
     assert any(p["in"] == "header" and p["name"] == "X-Demo-Session" for p in reset_params)
+
+
+def test_proactive_8wk_history_serialized_through_api(client: TestClient):
+    # Verify student detail exposes 8-week weekly_observations
+    students = client.get("/api/students").json()["items"]
+    detail = client.get(f"/api/students/{students[0]['student_id']}").json()
+    weekly = detail["engagement_history"].get("weekly_observations")
+    assert isinstance(weekly, list)
+    assert len(weekly) == 8
+
+    # Verify proactive sustained_engagement_decline scenario works end-to-end via Demo API
+    token = client.post("/api/demo/session").json()["session_token"]
+    run_res = client.post(
+        "/api/demo/run",
+        headers={"X-Demo-Session": token},
+        json={"scenario_id": "sustained_engagement_decline"},
+    )
+    assert run_res.status_code == 200
+    body = run_res.json()
+    assert body["alert_generated"] is True
+    assert body["alert"]["human_review_status"] == "pending_coordinator_review"
+    assert "historical_engagement_analysis" in body["alert"]["student_reported_facts"]
+
+
+def test_historical_seed_support_actions_exposed_and_distinguishable_via_api(client: TestClient):
+    from backend.data.update_synthetic_dataset import update_baseline_synthetic_dataset
+
+    db = TestingSessionLocal()
+    try:
+        update_baseline_synthetic_dataset(db, num_students=100, seed=42, dry_run=False)
+    finally:
+        db.close()
+
+    actions_res = client.get("/api/support-actions")
+    assert actions_res.status_code == 200
+    items = actions_res.json()["items"]
+    assert len(items) == 25
+    assert all(a["mode"] == "historical_seed" for a in items)
+    assert all(a["simulated"] is True for a in items)
+    assert all(a["servicenow_task_id"] is None for a in items)
+    assert all("[Seeded Synthetic History" in (a["follow_up_notes"] or "") for a in items)
+
+    first_id = items[0]["id"]
+    detail_res = client.get(f"/api/support-actions/{first_id}")
+    assert detail_res.status_code == 200
+    assert detail_res.json()["mode"] == "historical_seed"
+
+    # Attempting to sync a seeded historical record without a ServiceNow task ID must return 409
+    sync_res = client.post(f"/api/support-actions/{first_id}/sync")
+    assert sync_res.status_code == 409
+
+    dash = client.get("/api/dashboard").json()
+    assert dash["active_support_actions"] == 9
+    assert dash["completed_support_actions"] == 16

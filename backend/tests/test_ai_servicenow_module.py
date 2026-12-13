@@ -307,7 +307,7 @@ def test_servicenow_live_mode_mocked_http(monkeypatch):
 def test_complete_end_to_end_demo_scenarios(monkeypatch):
     monkeypatch.setenv("SERVICENOW_MODE", "mock")
     scenarios = list_demo_scenarios()
-    assert len(scenarios) == 5
+    assert len(scenarios) == 7
 
     with patch(
         "backend.integrations.nvidia.nemotron_client._call_nemotron_json",
@@ -315,7 +315,7 @@ def test_complete_end_to_end_demo_scenarios(monkeypatch):
     ):
         for sc in scenarios:
             result = run_demo_scenario(sc["scenario_id"])
-            if sc["scenario_id"] == "normal":
+            if sc["scenario_id"] in {"normal", "temporary_fluctuation"}:
                 assert result["alert_generated"] is False
             else:
                 assert result["alert_generated"] is True
@@ -323,3 +323,88 @@ def test_complete_end_to_end_demo_scenarios(monkeypatch):
                 assert alert["human_review_status"] == "pending_coordinator_review"
                 assert len(result["retrieved_resources"]) >= 1
                 assert result["recommended_support_action"] is not None
+
+
+def test_proactive_sustained_decline_vs_fluctuation_missing_and_consent():
+    from backend.data.synthetic_generator import build_weekly_observations
+    from backend.ml.historical_analysis import analyze_engagement_history
+
+    # 1. Proactive sustained decline WITHOUT explicit request or feedback
+    with patch(
+        "backend.integrations.nvidia.nemotron_client._call_nemotron_json",
+        return_value=(None, "missing_api_key"),
+    ):
+        proactive = run_demo_scenario("sustained_engagement_decline")
+    assert proactive["alert_generated"] is True
+    assert [r["rule_id"] for r in proactive["triggered_rules"]] == ["RULE_CONSENT_ENGAGEMENT_CHANGE"]
+    alert = proactive["explainable_alert"]
+    assert alert["human_review_status"] == "pending_coordinator_review"
+    assert len(proactive["retrieved_resources"]) >= 1
+    rec = proactive["recommended_support_action"]
+    assert "voluntary" in rec["recommended_support_action"].lower()
+    assert "alternative" in rec["reason_for_recommendation"].lower()
+
+    # 2. Temporary 1-week fluctuation followed by recovery -> NO alert
+    fluct = run_demo_scenario("temporary_fluctuation")
+    assert fluct["alert_generated"] is False
+    assert fluct["triggered_rules"] == []
+    hist_fluct = analyze_engagement_history(fluct["input_observations"])
+    assert hist_fluct["temporary_fluctuation_recovered"] is True
+
+    # 3. Insufficient history (only 2 weeks) -> NO engagement alert
+    _, insuff_eng = build_weekly_observations("insufficient_history")
+    insuff_student = {
+        "student_id": "TEST-INSUFF",
+        "consent_engagement_tracking": True,
+        "engagement_history": insuff_eng,
+        "voluntary_checkins": [],
+        "support_requests": [],
+    }
+    hist_insuff = analyze_engagement_history(insuff_student)
+    assert hist_insuff["sufficient_history"] is False
+    assert hist_insuff["status"] == "insufficient_history"
+    assert detect_early_warnings(insuff_student)["early_warning_flagged"] is False
+
+    # 4. Missing observations excluded (not treated as zero)
+    _, missing_eng = build_weekly_observations("missing_data", base_lms=16, base_att=0.90)
+    missing_student = {
+        "student_id": "TEST-MISS",
+        "consent_engagement_tracking": True,
+        "engagement_history": missing_eng,
+        "voluntary_checkins": [],
+        "support_requests": [],
+    }
+    hist_miss = analyze_engagement_history(missing_student)
+    assert hist_miss["available_weeks_count"] == 4
+    assert hist_miss["individual_baseline"]["lms_activity"] == 16.0
+    assert hist_miss["sustained_decline"] is False
+
+    # 5. Missing consent -> excluded
+    _, no_consent_eng = build_weekly_observations("sustained_decline", consent=False)
+    no_consent_student = {
+        "student_id": "TEST-NOCONSENT",
+        "consent_engagement_tracking": False,
+        "engagement_history": no_consent_eng,
+        "voluntary_checkins": [],
+        "support_requests": [],
+    }
+    hist_nc = analyze_engagement_history(no_consent_student)
+    assert hist_nc["status"] == "consent_unavailable"
+    assert detect_early_warnings(no_consent_student)["early_warning_flagged"] is False
+
+    # 6. Backward compatibility with legacy scalar engagement_history (no weekly_observations)
+    legacy_student = {
+        "student_id": "TEST-LEGACY",
+        "consent_engagement_tracking": True,
+        "engagement_history": {
+            "lms_logins_current_week": 5,
+            "lms_logins_4wk_avg": 15,
+            "attendance_rate_current": 0.65,
+            "attendance_rate_4wk_avg": 0.90,
+            "engagement_drop_pct": 66.7,
+        },
+        "voluntary_checkins": [],
+        "support_requests": [],
+    }
+    legacy_res = detect_early_warnings(legacy_student)
+    assert legacy_res["early_warning_flagged"] is True

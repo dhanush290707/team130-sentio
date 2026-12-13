@@ -130,7 +130,14 @@ def _build_query_from_observations(observations: dict[str, Any]) -> str:
         if isinstance(vals, list):
             parts.extend(str(v).replace("_", " ") for v in vals if v)
 
-    return " ".join(parts).strip()
+    joined = " ".join(parts).strip()
+    # Ensure proactive academic engagement signals retrieve advising/tutoring resources
+    # even when no explicit student feedback was submitted.
+    if not observations.get("feedback_text") and any(
+        kw in joined.lower() for kw in ("lms", "attendance", "assignment", "engagement")
+    ):
+        joined = f"{joined} academic advising peer mentoring tutoring".strip()
+    return joined
 
 
 def generate_recommendation(

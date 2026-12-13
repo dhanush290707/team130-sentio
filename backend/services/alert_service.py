@@ -163,10 +163,10 @@ async def approve_alert(
     demo_session_id: str | None = None,
 ) -> AlertApproveResponse:
     alert = _get_alert_or_404(db, alert_id, demo_session_id=demo_session_id)
-    if alert.human_review_status == "dismissed":
+    if alert.human_review_status in {"dismissed", "superseded"}:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="Cannot approve an alert that has already been dismissed.",
+            detail=f"Cannot approve an alert with status '{alert.human_review_status}'.",
         )
     if alert.human_review_status == "approved":
         if alert.support_action is not None and not alert.support_action.sync_error:
