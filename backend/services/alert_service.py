@@ -5,11 +5,12 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 from fastapi import HTTPException, status
-from sqlalchemy import asc, desc, or_, select
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy import asc, case, desc, func, or_, select
+from sqlalchemy.orm import Session, joinedload, load_only
 
-from backend.models import EarlyWarningAlert, Student
+from backend.models import ActivityLog, EarlyWarningAlert, Student, SupportAction
 from backend.schemas import (
+    AlertActivityListResponse,
     AlertApproveResponse,
     AlertDetail,
     AlertListResponse,
@@ -18,6 +19,7 @@ from backend.schemas import (
 )
 from backend.services.serializers import (
     record_activity,
+    serialize_activity,
     serialize_alert_detail,
     serialize_alert_summary,
     serialize_recommendation,
@@ -64,43 +66,102 @@ def list_alerts(
     limit: int = 50,
     offset: int = 0,
 ) -> AlertListResponse:
-    stmt = (
-        select(EarlyWarningAlert)
-        .join(Student, EarlyWarningAlert.student_pk == Student.id)
-        .options(joinedload(EarlyWarningAlert.student))
-        .where(EarlyWarningAlert.demo_session_id == demo_session_id)
-    )
+    filters = [EarlyWarningAlert.demo_session_id == demo_session_id]
 
     if review_status:
-        stmt = stmt.where(EarlyWarningAlert.human_review_status == review_status)
+        filters.append(EarlyWarningAlert.human_review_status == review_status)
     if priority:
-        stmt = stmt.where(EarlyWarningAlert.operational_priority == priority)
+        filters.append(EarlyWarningAlert.operational_priority == priority)
     if department:
-        stmt = stmt.where(Student.department == department)
-    if search:
+        filters.append(Student.department == department)
+    search_active = bool(search and search.strip())
+    if search_active:
         pattern = f"%{search.strip()}%"
-        stmt = stmt.where(
+        filters.append(
             or_(
                 Student.name.ilike(pattern),
                 Student.student_id.ilike(pattern),
+                EarlyWarningAlert.alert_code.ilike(pattern),
                 EarlyWarningAlert.alert_title.ilike(pattern),
                 EarlyWarningAlert.concise_summary.ilike(pattern),
+                SupportAction.servicenow_task_id.ilike(pattern),
             )
         )
 
+    priority_weight = case(
+        (EarlyWarningAlert.operational_priority == "high", 3),
+        (EarlyWarningAlert.operational_priority == "medium", 2),
+        (EarlyWarningAlert.operational_priority == "low", 1),
+        (EarlyWarningAlert.operational_priority == "none", 0),
+        else_=-1,
+    )
     sort_col = {
         "created_at": EarlyWarningAlert.created_at,
         "updated_at": EarlyWarningAlert.updated_at,
-        "operational_priority": EarlyWarningAlert.operational_priority,
+        "operational_priority": priority_weight,
         "human_review_status": EarlyWarningAlert.human_review_status,
     }.get(sort_by, EarlyWarningAlert.created_at)
 
     order_fn = asc if sort_order.lower() == "asc" else desc
-    all_rows = db.execute(stmt.order_by(order_fn(sort_col))).scalars().all()
-    sliced = all_rows[offset : offset + limit]
+    order_clauses = [order_fn(sort_col)]
+    if sort_by == "operational_priority":
+        # Longest-waiting alerts first within the same priority tier
+        order_clauses.append(EarlyWarningAlert.created_at.asc())
+    elif sort_by != "created_at":
+        order_clauses.append(EarlyWarningAlert.created_at.desc())
+    order_clauses.append(EarlyWarningAlert.id.asc())
+
+    stmt = (
+        select(EarlyWarningAlert)
+        .join(Student, EarlyWarningAlert.student_pk == Student.id)
+    )
+    if search_active:
+        stmt = stmt.outerjoin(SupportAction, SupportAction.alert_id == EarlyWarningAlert.id)
+    stmt = (
+        stmt.options(
+            load_only(
+                EarlyWarningAlert.id,
+                EarlyWarningAlert.alert_code,
+                EarlyWarningAlert.student_pk,
+                EarlyWarningAlert.alert_title,
+                EarlyWarningAlert.concise_summary,
+                EarlyWarningAlert.operational_priority,
+                EarlyWarningAlert.human_review_status,
+                EarlyWarningAlert.ai_inference_mode,
+                EarlyWarningAlert.triggered_rules,
+                EarlyWarningAlert.created_at,
+                EarlyWarningAlert.updated_at,
+            ),
+            joinedload(EarlyWarningAlert.student).load_only(
+                Student.id,
+                Student.student_id,
+                Student.name,
+                Student.department,
+                Student.consent_engagement_tracking,
+            ),
+        )
+        .where(*filters)
+        .order_by(*order_clauses)
+        .limit(limit)
+        .offset(offset)
+    )
+    rows = db.execute(stmt).scalars().all()
+
+    if offset == 0 and len(rows) < limit:
+        total = len(rows)
+    else:
+        count_stmt = select(func.count(EarlyWarningAlert.id)).join(
+            Student, EarlyWarningAlert.student_pk == Student.id
+        )
+        if search_active:
+            count_stmt = count_stmt.outerjoin(
+                SupportAction, SupportAction.alert_id == EarlyWarningAlert.id
+            )
+        total = int(db.execute(count_stmt.where(*filters)).scalar_one())
+
     return AlertListResponse(
-        items=[serialize_alert_summary(a) for a in sliced],
-        total=len(all_rows),
+        items=[serialize_alert_summary(a) for a in rows],
+        total=total,
     )
 
 
@@ -133,28 +194,121 @@ def modify_recommendation(
         )
 
     rec = alert.recommendation
+    rec_changed = False
     if patch.recommended_support_action is not None:
-        rec.recommended_support_action = patch.recommended_support_action.strip()
+        cleaned_action = patch.recommended_support_action.strip()
+        if cleaned_action != rec.recommended_support_action:
+            rec.recommended_support_action = cleaned_action
+            rec_changed = True
     if patch.suggested_department is not None:
-        rec.suggested_department = patch.suggested_department.strip()
+        cleaned_dept = patch.suggested_department.strip()
+        if cleaned_dept != rec.suggested_department:
+            rec.suggested_department = cleaned_dept
+            rec_changed = True
     if patch.reason_for_recommendation is not None:
-        rec.reason_for_recommendation = patch.reason_for_recommendation.strip()
-    rec.modified_by_coordinator = True
+        cleaned_reason = patch.reason_for_recommendation.strip()
+        if cleaned_reason != rec.reason_for_recommendation:
+            rec.reason_for_recommendation = cleaned_reason
+            rec_changed = True
 
-    record_activity(
-        db,
-        entity_type="recommendation",
-        entity_id=alert.alert_code,
-        action="recommendation_modified",
-        actor=actor,
-        details={"suggested_department": rec.suggested_department},
-        demo_session_id=demo_session_id,
-    )
+    priority_changed = False
+    if patch.operational_priority is not None and patch.operational_priority != alert.operational_priority:
+        reason = (patch.priority_change_reason or "").strip()
+        if len(reason) < 3:
+            raise HTTPException(
+                status_code=422,
+                detail="A documented reason (min 3 characters) is required when changing operational priority.",
+            )
+        previous_priority = alert.operational_priority
+        alert.operational_priority = patch.operational_priority
+        priority_changed = True
+        record_activity(
+            db,
+            entity_type="alert",
+            entity_id=alert.alert_code,
+            action="priority_overridden",
+            actor=actor,
+            details={
+                "coordinator_username": actor,
+                "previous_priority": previous_priority,
+                "new_priority": alert.operational_priority,
+                "reason": reason,
+            },
+            demo_session_id=demo_session_id,
+        )
+
+    if rec_changed or priority_changed:
+        rec.modified_by_coordinator = True
+    if rec_changed:
+        record_activity(
+            db,
+            entity_type="recommendation",
+            entity_id=alert.alert_code,
+            action="recommendation_modified",
+            actor=actor,
+            details={"suggested_department": rec.suggested_department},
+            demo_session_id=demo_session_id,
+        )
+
     db.commit()
     db.refresh(rec)
-    out = serialize_recommendation(rec)
+    db.refresh(alert)
+    out = serialize_recommendation(rec, operational_priority=alert.operational_priority)
     assert out is not None
     return out
+
+
+def get_alert_activity(
+    db: Session,
+    alert_id: str,
+    demo_session_id: str | None = None,
+    limit: int = 25,
+    offset: int = 0,
+) -> AlertActivityListResponse:
+    """Retrieve paginated audit events associated with a specific alert and its support action."""
+    alert = db.execute(
+        select(EarlyWarningAlert)
+        .options(joinedload(EarlyWarningAlert.support_action))
+        .where(
+            or_(
+                EarlyWarningAlert.id == alert_id,
+                EarlyWarningAlert.alert_code == alert_id,
+            ),
+            EarlyWarningAlert.demo_session_id == demo_session_id,
+        )
+    ).scalar_one_or_none()
+    if alert is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Alert not found.")
+
+    entity_ids = [alert.alert_code, alert.id]
+    if alert.support_action is not None:
+        entity_ids.append(alert.support_action.id)
+        if alert.support_action.servicenow_task_id:
+            entity_ids.append(alert.support_action.servicenow_task_id)
+
+    filters = [
+        ActivityLog.demo_session_id == demo_session_id,
+        ActivityLog.entity_id.in_(entity_ids),
+    ]
+    rows = db.execute(
+        select(ActivityLog)
+        .where(*filters)
+        .order_by(ActivityLog.created_at.desc(), ActivityLog.id.asc())
+        .limit(limit)
+        .offset(offset)
+    ).scalars().all()
+
+    if offset == 0 and len(rows) < limit:
+        total = len(rows)
+    else:
+        total = int(
+            db.execute(select(func.count(ActivityLog.id)).where(*filters)).scalar_one()
+        )
+
+    return AlertActivityListResponse(
+        items=[serialize_activity(row) for row in rows],
+        total=total,
+    )
 
 
 async def approve_alert(
@@ -207,7 +361,12 @@ async def approve_alert(
     )
 
     refreshed_alert = _get_alert_or_404(db, alert.id, demo_session_id=demo_session_id)
-    action_out = serialize_support_action(support_action, refreshed_alert.student.student_id)
+    action_out = serialize_support_action(
+        support_action,
+        refreshed_alert.student.student_id,
+        student_name=refreshed_alert.student.name,
+        alert_code=refreshed_alert.alert_code,
+    )
     assert action_out is not None
     return AlertApproveResponse(
         alert=serialize_alert_detail(refreshed_alert),

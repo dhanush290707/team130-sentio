@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import inspect
 import os
+import re
+import threading
 from typing import Any
 
 import anyio
 from fastapi import HTTPException, status
-from sqlalchemy import select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, joinedload
 
 from backend.config import get_settings
@@ -21,6 +24,14 @@ from backend.schemas import SupportActionListResponse, SupportActionOut
 from backend.services.serializers import record_activity, serialize_support_action
 
 
+_SERVICENOW_MODE_LOCK = threading.RLock()
+
+
+def _sanitize_error_msg(exc: Exception) -> str:
+    msg = re.sub(r"https?://\S+", "[SERVICENOW_URL]", str(exc))
+    return f"{type(exc).__name__}: {msg}"[:400]
+
+
 def _invoke_servicenow_with_mode(
     demo_session_id: str | None,
     fn: Any,
@@ -30,15 +41,24 @@ def _invoke_servicenow_with_mode(
     """Force mock mode for public demo sessions; allow live only via trusted backend config."""
     settings = get_settings()
     effective_mode = "mock" if demo_session_id is not None else settings.trusted_servicenow_mode
-    prev_mode = os.environ.get("SERVICENOW_MODE")
-    os.environ["SERVICENOW_MODE"] = effective_mode
     try:
-        return fn(*args, **kwargs)
-    finally:
-        if prev_mode is None:
-            os.environ.pop("SERVICENOW_MODE", None)
-        else:
-            os.environ["SERVICENOW_MODE"] = prev_mode
+        accepts_override = "mode_override" in inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        accepts_override = False
+
+    if accepts_override:
+        return fn(*args, mode_override=effective_mode, **kwargs)
+
+    with _SERVICENOW_MODE_LOCK:
+        prev_mode = os.environ.get("SERVICENOW_MODE")
+        os.environ["SERVICENOW_MODE"] = effective_mode
+        try:
+            return fn(*args, **kwargs)
+        finally:
+            if prev_mode is None:
+                os.environ.pop("SERVICENOW_MODE", None)
+            else:
+                os.environ["SERVICENOW_MODE"] = prev_mode
 
 
 async def create_or_retry_support_action(
@@ -90,7 +110,7 @@ async def create_or_retry_support_action(
             payload,
         )
     except Exception as exc:
-        error_msg = f"{type(exc).__name__}: {exc}"
+        error_msg = _sanitize_error_msg(exc)
 
     if existing is None:
         support_action = SupportAction(
@@ -151,29 +171,85 @@ async def create_or_retry_support_action(
     return support_action
 
 
+_CLOSED_ACTION_STATUSES = ("Resolved", "Closed Incomplete", "Closed Skipped")
+
+
 def list_support_actions(
     db: Session,
     demo_session_id: str | None = None,
     status_filter: str | None = None,
+    queue_filter: str | None = None,
+    priority_filter: str | None = None,
+    department_filter: str | None = None,
+    search: str | None = None,
+    limit: int = 50,
+    offset: int = 0,
 ) -> SupportActionListResponse:
-    stmt = (
-        select(SupportAction)
-        .join(Student, SupportAction.student_pk == Student.id)
-        .options(joinedload(SupportAction.alert))
-        .where(SupportAction.demo_session_id == demo_session_id)
-        .order_by(SupportAction.created_at.desc())
-    )
+    filters = [SupportAction.demo_session_id == demo_session_id]
     if status_filter:
-        stmt = stmt.where(SupportAction.status == status_filter)
+        filters.append(SupportAction.status == status_filter)
+    if queue_filter:
+        normalized_queue = queue_filter.strip().lower()
+        if normalized_queue == "active":
+            filters.append(SupportAction.status.notin_(_CLOSED_ACTION_STATUSES))
+        elif normalized_queue == "closed":
+            filters.append(SupportAction.status.in_(_CLOSED_ACTION_STATUSES))
+    if priority_filter:
+        filters.append(SupportAction.operational_priority == priority_filter.strip().lower())
+    if department_filter:
+        filters.append(SupportAction.assigned_department == department_filter.strip())
+    if search and search.strip():
+        pattern = f"%{search.strip()}%"
+        filters.append(
+            or_(
+                Student.student_id.ilike(pattern),
+                Student.name.ilike(pattern),
+                EarlyWarningAlert.alert_code.ilike(pattern),
+                SupportAction.servicenow_task_id.ilike(pattern),
+                SupportAction.short_description.ilike(pattern),
+                SupportAction.assigned_department.ilike(pattern),
+            )
+        )
 
-    rows = db.execute(stmt).scalars().all()
+    stmt = (
+        select(
+            SupportAction,
+            Student.student_id,
+            Student.name,
+            EarlyWarningAlert.alert_code,
+        )
+        .join(Student, SupportAction.student_pk == Student.id)
+        .join(EarlyWarningAlert, SupportAction.alert_id == EarlyWarningAlert.id)
+        .where(*filters)
+        .order_by(SupportAction.created_at.desc(), SupportAction.id.asc())
+        .limit(limit)
+        .offset(offset)
+    )
+
+    rows = db.execute(stmt).all()
+    if offset == 0 and len(rows) < limit:
+        total = len(rows)
+    else:
+        total = int(
+            db.execute(
+                select(func.count(SupportAction.id))
+                .join(Student, SupportAction.student_pk == Student.id)
+                .join(EarlyWarningAlert, SupportAction.alert_id == EarlyWarningAlert.id)
+                .where(*filters)
+            ).scalar_one()
+        )
+
     items: list[SupportActionOut] = []
-    for row in rows:
-        stu = db.get(Student, row.student_pk)
-        serialized = serialize_support_action(row, stu.student_id if stu else "UNKNOWN")
+    for action, stu_id, stu_name, alert_code in rows:
+        serialized = serialize_support_action(
+            action,
+            stu_id,
+            student_name=stu_name,
+            alert_code=alert_code,
+        )
         if serialized is not None:
             items.append(serialized)
-    return SupportActionListResponse(items=items, total=len(items))
+    return SupportActionListResponse(items=items, total=total)
 
 
 def get_support_action_detail(
@@ -182,15 +258,23 @@ def get_support_action_detail(
     demo_session_id: str | None = None,
 ) -> SupportActionOut:
     row = db.execute(
-        select(SupportAction).where(
+        select(SupportAction, Student.student_id, Student.name, EarlyWarningAlert.alert_code)
+        .join(Student, SupportAction.student_pk == Student.id)
+        .join(EarlyWarningAlert, SupportAction.alert_id == EarlyWarningAlert.id)
+        .where(
             SupportAction.id == action_id,
             SupportAction.demo_session_id == demo_session_id,
         )
-    ).scalar_one_or_none()
+    ).one_or_none()
     if row is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Support action not found.")
-    stu = db.get(Student, row.student_pk)
-    out = serialize_support_action(row, stu.student_id if stu else "UNKNOWN")
+    action, stu_id, stu_name, alert_code = row
+    out = serialize_support_action(
+        action,
+        stu_id,
+        student_name=stu_name,
+        alert_code=alert_code,
+    )
     assert out is not None
     return out
 
@@ -241,7 +325,7 @@ async def sync_support_action_status(
                 detail="ServiceNow task not found on remote instance.",
             )
     except Exception as exc:
-        row.sync_error = f"{type(exc).__name__}: {exc}"
+        row.sync_error = _sanitize_error_msg(exc)
         db.commit()
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
@@ -249,6 +333,12 @@ async def sync_support_action_status(
         )
 
     row.status = sn_updated.get("status", row.status)
+    if sn_updated.get("sys_id"):
+        row.servicenow_sys_id = sn_updated["sys_id"]
+    if sn_updated.get("assigned_department"):
+        row.assigned_department = sn_updated["assigned_department"]
+    if sn_updated.get("operational_priority"):
+        row.operational_priority = sn_updated["operational_priority"]
     if sn_updated.get("follow_up_notes") is not None:
         row.follow_up_notes = sn_updated["follow_up_notes"]
     row.sync_error = None
@@ -259,13 +349,25 @@ async def sync_support_action_status(
         entity_id=task_id,
         action="servicenow_task_synced",
         actor=actor,
-        details={"new_status": row.status, "follow_up_notes": row.follow_up_notes},
+        details={
+            "new_status": row.status,
+            "assigned_department": row.assigned_department,
+            "mode": row.mode,
+            "simulated": row.simulated,
+            "follow_up_notes": row.follow_up_notes,
+        },
         demo_session_id=demo_session_id,
     )
     db.commit()
     db.refresh(row)
     stu = db.get(Student, row.student_pk)
-    out = serialize_support_action(row, stu.student_id if stu else "UNKNOWN")
+    al = db.get(EarlyWarningAlert, row.alert_id)
+    out = serialize_support_action(
+        row,
+        stu.student_id if stu else "UNKNOWN",
+        student_name=stu.name if stu else None,
+        alert_code=al.alert_code if al else None,
+    )
     assert out is not None
     return out
 
@@ -297,6 +399,11 @@ async def retry_failed_support_action(
     updated = await create_or_retry_support_action(
         db, alert, demo_session_id=demo_session_id, actor=actor
     )
-    out = serialize_support_action(updated, alert.student.student_id)
+    out = serialize_support_action(
+        updated,
+        alert.student.student_id,
+        student_name=alert.student.name,
+        alert_code=alert.alert_code,
+    )
     assert out is not None
     return out

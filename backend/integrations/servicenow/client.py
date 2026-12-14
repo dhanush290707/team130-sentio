@@ -80,8 +80,10 @@ def _extract_ref_value(field_val: Any) -> str | None:
     return str(field_val)
 
 
-def get_servicenow_mode() -> str:
+def get_servicenow_mode(mode_override: str | None = None) -> str:
     """Return 'live' only when explicitly configured in trusted backend env."""
+    if mode_override is not None:
+        return "live" if str(mode_override).strip().lower() == "live" else "mock"
     mode = os.getenv("SERVICENOW_MODE", "mock").strip().lower()
     return "live" if mode == "live" else "mock"
 
@@ -255,7 +257,11 @@ def verify_servicenow_permissions_readonly() -> dict[str, Any]:
     }
 
 
-def create_support_task(approved_action: dict[str, Any]) -> dict[str, Any]:
+def create_support_task(
+    approved_action: dict[str, Any],
+    *,
+    mode_override: str | None = None,
+) -> dict[str, Any]:
     """Create a ServiceNow support task ONLY after explicit coordinator approval.
 
     Uses persistent u_correlation_id lookup & recovery in live mode so retries
@@ -277,7 +283,7 @@ def create_support_task(approved_action: dict[str, Any]) -> dict[str, Any]:
         raise ValueError("approved_action must include student_id and recommended_support_action.")
 
     correlation_id = build_correlation_id(approved_action)
-    mode = get_servicenow_mode()
+    mode = get_servicenow_mode(mode_override)
 
     if correlation_id in _DEDUP_INDEX:
         existing_id = _DEDUP_INDEX[correlation_id]
@@ -286,7 +292,7 @@ def create_support_task(approved_action: dict[str, Any]) -> dict[str, Any]:
             existing["duplicate_prevented"] = True
             return existing
         if mode == "live":
-            existing = get_support_task_status(existing_id)
+            existing = get_support_task_status(existing_id, mode_override=mode_override)
             existing["duplicate_prevented"] = True
             return existing
 
@@ -397,12 +403,16 @@ def create_support_task(approved_action: dict[str, Any]) -> dict[str, Any]:
     return formatted
 
 
-def get_support_task_status(task_id: str) -> dict[str, Any]:
+def get_support_task_status(
+    task_id: str,
+    *,
+    mode_override: str | None = None,
+) -> dict[str, Any]:
     """Retrieve current status of a support task."""
     if not task_id or not isinstance(task_id, str):
         raise ValueError("task_id must be a non-empty string.")
 
-    mode = get_servicenow_mode()
+    mode = get_servicenow_mode(mode_override)
     if mode == "mock":
         if task_id not in _MOCK_TASKS:
             raise KeyError(f"Mock ServiceNow task '{task_id}' not found.")
@@ -430,9 +440,11 @@ def sync_support_task(
     task_id: str,
     follow_up_notes: str | None = None,
     wait_for_workflow_seconds: float = 0.0,
+    *,
+    mode_override: str | None = None,
 ) -> dict[str, Any]:
     """Synchronize task status (accounting for async Flow Designer execution) and update notes."""
-    mode = get_servicenow_mode()
+    mode = get_servicenow_mode(mode_override)
     now_iso = datetime.now(timezone.utc).isoformat()
 
     if mode == "mock":
@@ -454,7 +466,7 @@ def sync_support_task(
     if bounded_wait > 0.0:
         time.sleep(bounded_wait)
 
-    current = get_support_task_status(task_id)
+    current = get_support_task_status(task_id, mode_override=mode_override)
     if follow_up_notes:
         instance_url, auth, table = _get_live_config()
         sys_id = current["sys_id"]
@@ -467,5 +479,5 @@ def sync_support_task(
             timeout=10.0,
         )
         resp.raise_for_status()
-        current = get_support_task_status(task_id)
+        current = get_support_task_status(task_id, mode_override=mode_override)
     return current

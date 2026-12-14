@@ -45,7 +45,12 @@ def require_csrf_session(
 def require_csrf_coordinator(
     session: CoordinatorSession = Depends(require_csrf_session),
 ) -> CoordinatorUser:
-    """Return authenticated CoordinatorUser after CSRF validation."""
+    """Return authenticated CoordinatorUser after CSRF validation and coordinator role check."""
+    if session.user.role != "coordinator":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Coordinator role is required for support decisions and ServiceNow actions.",
+        )
     return session.user
 
 

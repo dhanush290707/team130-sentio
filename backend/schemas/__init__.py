@@ -2,6 +2,7 @@
 
 from backend.schemas.api import (
     ActivityItem,
+    AlertActivityListResponse,
     AlertApproveRequest,
     AlertApproveResponse,
     AlertDetail,
@@ -35,6 +36,7 @@ from backend.schemas.api import (
 
 __all__ = [
     "ActivityItem",
+    "AlertActivityListResponse",
     "AlertApproveRequest",
     "AlertApproveResponse",
     "AlertDetail",

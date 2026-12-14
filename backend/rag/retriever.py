@@ -16,6 +16,10 @@ import numpy as np
 from sklearn.feature_extraction.text import TfidfVectorizer
 
 from backend.integrations.nvidia.nemotron_client import generate_grounded_recommendation
+from backend.ml.recommendation_safeguards import (
+    ACADEMIC_ENGAGEMENT_DEPARTMENTS,
+    validate_recommendation_safeguards,
+)
 
 KB_PATH = (
     Path(__file__).resolve().parent.parent
@@ -159,8 +163,53 @@ def generate_recommendation(
         raise ValueError("observations must be a dictionary.")
 
     query = _build_query_from_observations(observations)
-    retrieved = retrieve_support_resources(query, top_k=top_k)
+    if observations.get("engagement_only_observation"):
+        candidates = retrieve_support_resources(query, top_k=max(top_k, 5))
+        academic_only = [
+            r for r in candidates if r.get("department") in ACADEMIC_ENGAGEMENT_DEPARTMENTS
+        ]
+        retrieved = (academic_only or candidates)[:top_k]
+    else:
+        retrieved = retrieve_support_resources(query, top_k=top_k)
+
     rec = generate_grounded_recommendation(observations, retrieved)
+    if rec.get("llm_mode") == "nvidia_nim":
+        ok, validation_errors = validate_recommendation_safeguards(rec, observations, retrieved)
+        if not ok:
+            top_resource = retrieved[0] if retrieved else None
+            refs = [
+                {
+                    "resource_id": r["resource_id"],
+                    "title": r["title"],
+                    "department": r["department"],
+                }
+                for r in retrieved[:2]
+            ]
+            rec = {
+                "recommended_support_action": (
+                    f"Offer voluntary, coordinator-approved outreach to {top_resource['department']} via "
+                    f"{top_resource['title']}."
+                    if top_resource
+                    else "Manual Wellbeing Coordinator review required."
+                ),
+                "suggested_department": top_resource["department"] if top_resource else "Student Wellbeing",
+                "reason_for_recommendation": (
+                    f"Matched university resource '{top_resource['title']}' based on observed "
+                    "academic/support signals. Note: observations alone do not establish intent or "
+                    "underlying cause; alternative non-crisis explanations may apply."
+                    if top_resource
+                    else "Fallback triggered after semantic validation rejection."
+                ),
+                "supporting_resource_references": refs,
+                "relevant_limitations": (
+                    f"{top_resource.get('limitations', 'Advisory recommendation only.')} "
+                    "Requires explicit coordinator approval before initiating any outreach."
+                    if top_resource
+                    else "Requires manual coordinator review."
+                ),
+                "llm_mode": "fallback_due_to_validation",
+                "validation_errors": validation_errors,
+            }
     rec["retrieved_resources"] = retrieved
     rec["retrieval_query"] = query
     return rec

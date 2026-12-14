@@ -1,0 +1,59 @@
+services:
+  - type: web
+    name: sentio-wellsync
+    runtime: python
+    plan: starter
+    healthCheckPath: /api/health
+    buildCommand: >-
+      pip install --upgrade pip &&
+      pip install -r requirements.txt &&
+      npm --prefix frontend ci --include=dev &&
+      npm --prefix frontend run build
+    startCommand: >-
+      alembic upgrade head &&
+      uvicorn backend.main:app --host 0.0.0.0 --port $PORT --proxy-headers --forwarded-allow-ips='*'
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.13.9
+      - key: NODE_VERSION
+        value: 20.18.1
+      - key: ENVIRONMENT
+        value: production
+      - key: LOG_LEVEL
+        value: INFO
+      - key: DATABASE_URL
+        sync: false
+      - key: NVIDIA_API_KEY
+        sync: false
+      - key: NVIDIA_BASE_URL
+        value: https://integrate.api.nvidia.com/v1
+      - key: NVIDIA_MODEL
+        value: nvidia/nemotron-3.5-lightning-30b-a3b
+      - key: SERVICENOW_INSTANCE_URL
+        sync: false
+      - key: SERVICENOW_USERNAME
+        sync: false
+      - key: SERVICENOW_PASSWORD
+        sync: false
+      - key: SERVICENOW_TABLE
+        value: x_2345835_sentio_support_task
+      - key: SERVICENOW_MODE
+        value: mock
+      - key: ALLOW_LIVE_SERVICENOW
+        value: "false"
+      - key: ENABLE_LOCAL_TRANSFORMER
+        value: "false"
+      - key: ENABLE_DEMO_ENDPOINTS
+        value: "false"
+      - key: COOKIE_SECURE
+        value: "true"
+      - key: COOKIE_SAMESITE
+        value: lax
+      - key: CORS_ORIGINS
+        sync: false
+      - key: SESSION_TTL_MINUTES
+        value: "480"
+      - key: LOGIN_RATE_LIMIT_ATTEMPTS
+        value: "5"
+      - key: LOGIN_RATE_LIMIT_WINDOW_SECONDS
+        value: "300"

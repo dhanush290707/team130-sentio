@@ -246,6 +246,47 @@ def test_inactive_account_and_reviewer_role_provisioning(client: TestClient):
     )
     assert ok.status_code == 200
     assert ok.json()["user"]["role"] == "reviewer"
+    rev_csrf = ok.json()["user"]["csrf_token"]
+
+    # Reviewer can inspect read endpoints cleanly
+    dash = client.get("/api/dashboard")
+    assert dash.status_code == 200
+    alerts = client.get("/api/alerts?status=pending_coordinator_review")
+    assert alerts.status_code == 200
+    assert client.get("/api/impact").status_code == 200
+
+    # Reviewer CANNOT invoke state-changing coordinator or ServiceNow mutations even with valid CSRF
+    if alerts.json()["items"]:
+        target_id = alerts.json()["items"][0]["id"]
+        headers = {"X-CSRF-Token": rev_csrf}
+        assert (
+            client.patch(
+                f"/api/alerts/{target_id}/recommendation",
+                headers=headers,
+                json={"suggested_department": "Academic Advising"},
+            ).status_code
+            == 403
+        )
+        assert (
+            client.post(
+                f"/api/alerts/{target_id}/approve",
+                headers=headers,
+                json={"coordinator_notes": "Attempted reviewer approval"},
+            ).status_code
+            == 403
+        )
+        assert (
+            client.post(
+                f"/api/alerts/{target_id}/dismiss",
+                headers=headers,
+                json={"coordinator_notes": "Attempted reviewer dismissal"},
+            ).status_code
+            == 403
+        )
+        assert client.get("/api/support-actions").json()["total"] == 0
+
+    # Reviewer can still log out cleanly with CSRF token
+    assert client.post("/api/auth/logout", headers={"X-CSRF-Token": rev_csrf}).status_code == 200
 
 
 def test_openapi_exposes_csrf_header_on_all_protected_mutating_endpoints(client: TestClient):

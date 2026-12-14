@@ -21,6 +21,7 @@ from backend.routes.dependencies import (
     require_demo_session,
 )
 from backend.schemas import (
+    AlertActivityListResponse,
     AlertApproveRequest,
     AlertApproveResponse,
     AlertDetail,
@@ -234,6 +235,29 @@ def get_alert(
     return alert_service.get_alert_detail(db, alert_id, demo_session_id=demo_session_id)
 
 
+@router.get(
+    "/alerts/{alert_id}/activity",
+    response_model=AlertActivityListResponse,
+    tags=["Early Warnings"],
+)
+def get_alert_activity(
+    alert_id: str,
+    limit: int = Query(default=25, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    _user: CoordinatorUser = Depends(get_current_coordinator),
+    demo_session_id: str | None = Depends(get_optional_demo_session_id),
+    db: Session = Depends(get_db),
+) -> AlertActivityListResponse:
+    """Retrieve paginated audit activity associated with an alert and its support action."""
+    return alert_service.get_alert_activity(
+        db,
+        alert_id,
+        demo_session_id=demo_session_id,
+        limit=limit,
+        offset=offset,
+    )
+
+
 @router.patch(
     "/alerts/{alert_id}/recommendation",
     response_model=RecommendationOut,
@@ -302,13 +326,27 @@ def dismiss_alert(
 @router.get("/support-actions", response_model=SupportActionListResponse, tags=["Support Actions"])
 def list_support_actions(
     status: str | None = Query(default=None),
+    queue: str | None = Query(default=None),
+    priority: str | None = Query(default=None),
+    department: str | None = Query(default=None),
+    search: str | None = Query(default=None),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
     _user: CoordinatorUser = Depends(get_current_coordinator),
     demo_session_id: str | None = Depends(get_optional_demo_session_id),
     db: Session = Depends(get_db),
 ) -> SupportActionListResponse:
     """List ServiceNow support actions created after coordinator approval."""
     return servicenow_service.list_support_actions(
-        db, demo_session_id=demo_session_id, status_filter=status
+        db,
+        demo_session_id=demo_session_id,
+        status_filter=status,
+        queue_filter=queue,
+        priority_filter=priority,
+        department_filter=department,
+        search=search,
+        limit=limit,
+        offset=offset,
     )
 
 

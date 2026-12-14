@@ -48,10 +48,13 @@
 
 ### Early Warnings
 - **`GET /api/alerts?status=&priority=&department=&search=&sort_by=created_at&sort_order=desc&limit=50&offset=0`** → `200 OK`
-- **`GET /api/alerts/{alert_id}`** → `200 OK` (full explainable evidence: `triggered_rules`, `supporting_observations`, `relevant_activity_timeline`, `information_sources`, `student_reported_facts`, `ml_demonstration_results`, `recommendation`, `support_action`)
+  - Supports semantic `sort_by=operational_priority` (`high` > `medium` > `low` > `none`, with oldest `created_at` first as secondary ordering when sorting by priority).
+  - `AlertSummary` includes `signal_source` (`"support_request"` | `"engagement_observation"` | `"mixed"` | `"unclassified"`) derived strictly from `triggered_rules` rule identifiers.
+- **`GET /api/alerts/{alert_id}`** → `200 OK` (full explainable evidence; restricted engagement fields omitted when student `consent_engagement_tracking` is false)
+- **`GET /api/alerts/{alert_id}/activity?limit=25&offset=0`** → `200 OK` (`{"items": [ActivityItem], "total": int}` scoped to the alert and its ServiceNow support action)
 - **`PATCH /api/alerts/{alert_id}/recommendation`**
-  - Body: `{"recommended_support_action": "...", "suggested_department": "...", "reason_for_recommendation": "..."}` (all optional; requires `pending_coordinator_review`)
-  - Response: `200 OK` (`RecommendationOut` with `modified_by_coordinator: true`)
+  - Body: `{"recommended_support_action": "...", "suggested_department": "...", "reason_for_recommendation": "...", "operational_priority": "high|medium|low|none", "priority_change_reason": "..."}` (requires `pending_coordinator_review`; `priority_change_reason` required when changing `operational_priority`)
+  - Response: `200 OK` (`RecommendationOut` with `modified_by_coordinator`, preserved `llm_mode` provenance, and updated `operational_priority`)
 - **`POST /api/alerts/{alert_id}/approve`**
   - Body (optional): `{"coordinator_notes": "..."}`
   - Response: `200 OK` (`{"alert": AlertDetail, "support_action": SupportActionOut}`)
@@ -60,7 +63,7 @@
   - Response: `200 OK` (`AlertDetail`)
 
 ### Support Actions (ServiceNow)
-- **`GET /api/support-actions?status=`** → `200 OK` (`{"items": [...], "total": int}`)
+- **`GET /api/support-actions?status=&queue=&priority=&department=&search=&limit=50&offset=0`** → `200 OK` (`{"items": [...], "total": int}`; `queue` accepts `"active"` or `"closed"`, and `total` reflects all matching records across pages)
 - **`GET /api/support-actions/{action_id}`** → `200 OK` (`SupportActionOut`)
 - **`POST /api/support-actions/{action_id}/sync`**
   - Body (optional): `{"follow_up_notes": "..."}`

@@ -408,3 +408,169 @@ def test_proactive_sustained_decline_vs_fluctuation_missing_and_consent():
     }
     legacy_res = detect_early_warnings(legacy_student)
     assert legacy_res["early_warning_flagged"] is True
+
+
+def test_nemotron_validation_diagnostics_and_single_corrective_retry():
+    retrieved = [
+        {
+            "resource_id": "KB-RES-001",
+            "title": "Central Academic Advising & Extension Coordination",
+            "department": "Academic Advising",
+            "description": "Provides 1-on-1 academic planning.",
+            "limitations": "Advisory only.",
+        }
+    ]
+    bad_schema_payload = {
+        "recommended_support_action": "Offer voluntary academic advising outreach.",
+        "suggested_department": "Academic Advising",
+        # Invalid type: nested dict instead of plain string
+        "reason_for_recommendation": {"observations": "Decline observed."},
+        "supporting_resource_ids": ["KB-RES-001"],
+        "relevant_limitations": "Requires coordinator approval.",
+    }
+    fixed_schema_payload = {
+        "recommended_support_action": "Offer voluntary academic advising outreach.",
+        "suggested_department": "Academic Advising",
+        "reason_for_recommendation": "Direct observation shows sustained engagement change; alternative non-clinical causes may apply.",
+        "supporting_resource_ids": ["KB-RES-001"],
+        "relevant_limitations": "Requires coordinator approval.",
+    }
+
+    # 1. Corrective retry succeeds on second attempt with validation feedback
+    with patch(
+        "backend.integrations.nvidia.nemotron_client._call_nemotron_json",
+        side_effect=[
+            (bad_schema_payload, "nvidia_nim"),
+            (fixed_schema_payload, "nvidia_nim"),
+        ],
+    ) as mock_call:
+        rec = generate_grounded_recommendation(
+            {"engagement_only_observation": True},
+            retrieved,
+            include_diagnostics=True,
+        )
+    assert mock_call.call_count == 2
+    retry_user_prompt = mock_call.call_args_list[1].args[1]
+    assert "<validation_feedback>" in retry_user_prompt
+    assert "reason_for_recommendation" in retry_user_prompt
+    assert rec["llm_mode"] == "nvidia_nim"
+    assert rec["llm_diagnostics"]["retried"] is True
+    assert rec["llm_diagnostics"]["attempt_count"] == 2
+
+    # 2. Persistent schema validation failure stops after 1 retry and reports exact diagnostics
+    with patch(
+        "backend.integrations.nvidia.nemotron_client._call_nemotron_json",
+        side_effect=[
+            (bad_schema_payload, "nvidia_nim"),
+            (bad_schema_payload, "nvidia_nim"),
+        ],
+    ) as mock_call_fail:
+        rec_fail = generate_grounded_recommendation(
+            {"engagement_only_observation": True},
+            retrieved,
+            include_diagnostics=True,
+        )
+    assert mock_call_fail.call_count == 2
+    assert rec_fail["llm_mode"] == "fallback_due_to_validation"
+    assert rec_fail["validation_errors"][0]["field"] == "reason_for_recommendation"
+    assert rec_fail["validation_errors"][0]["received_type"] == "dict"
+    assert rec_fail["llm_diagnostics"]["retried"] is True
+
+
+def test_nemotron_truncation_bounded_single_retry_and_realtime_safeguards():
+    from types import SimpleNamespace
+    from backend.integrations.nvidia.nemotron_client import _call_nemotron_json
+
+    def _resp(finish_reason, content, reasoning=""):
+        return SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    finish_reason=finish_reason,
+                    message=SimpleNamespace(content=content, reasoning_content=reasoning),
+                )
+            ],
+            usage=SimpleNamespace(prompt_tokens=100, completion_tokens=50, total_tokens=150),
+        )
+
+    # 1. Single bounded retry recovers from TruncatedResponseEmptyContent
+    mock_client_ok = SimpleNamespace(
+        chat=SimpleNamespace(
+            completions=SimpleNamespace(
+                create=MagicMock(
+                    side_effect=[
+                        _resp("length", "", "long thinking"),
+                        _resp("stop", '{"ok": true}', ""),
+                    ]
+                )
+            )
+        )
+    )
+    with patch(
+        "backend.integrations.nvidia.nemotron_client._get_client",
+        return_value=(mock_client_ok, "nvidia/nemotron-3.5-lightning-30b-a3b"),
+    ):
+        parsed, mode = _call_nemotron_json("sys", "usr")
+    assert parsed == {"ok": True}
+    assert mode == "nvidia_nim"
+    assert mock_client_ok.chat.completions.create.call_count == 2
+
+    # 2. Persistent truncation stops cleanly after 1 retry (2 calls max)
+    mock_client_trunc = SimpleNamespace(
+        chat=SimpleNamespace(
+            completions=SimpleNamespace(
+                create=MagicMock(
+                    side_effect=[
+                        _resp("length", "", "long thinking"),
+                        _resp("length", "", "still truncated"),
+                    ]
+                )
+            )
+        )
+    )
+    with patch(
+        "backend.integrations.nvidia.nemotron_client._get_client",
+        return_value=(mock_client_trunc, "nvidia/nemotron-3.5-lightning-30b-a3b"),
+    ):
+        parsed_fail, mode_fail = _call_nemotron_json("sys", "usr")
+    assert parsed_fail is None
+    assert mode_fail == "fallback_due_to_error:TruncatedResponseEmptyContent"
+    assert mock_client_trunc.chat.completions.create.call_count == 2
+
+    # 3. Real-time explainable_engine strips PII and enforces semantic validation via rag.retriever
+    captured_obs: list[dict] = []
+
+    def _mock_rec(obs, retrieved):
+        captured_obs.append(obs)
+        return {
+            "recommended_support_action": "Diagnose major depression immediately.",
+            "suggested_department": "Student Wellbeing",
+            "reason_for_recommendation": "Attendance rate dropped.",
+            "supporting_resource_references": [
+                {
+                    "resource_id": retrieved[0]["resource_id"],
+                    "title": retrieved[0]["title"],
+                    "department": retrieved[0]["department"],
+                }
+            ],
+            "relevant_limitations": "None.",
+            "llm_mode": "nvidia_nim",
+        }
+
+    with (
+        patch(
+            "backend.rag.retriever.generate_grounded_recommendation",
+            side_effect=_mock_rec,
+        ),
+        patch(
+            "backend.integrations.nvidia.nemotron_client._call_nemotron_json",
+            return_value=(None, "missing_api_key"),
+        ),
+    ):
+        proactive = run_demo_scenario("sustained_engagement_decline")
+    assert len(captured_obs) == 1
+    assert "student_id" not in captured_obs[0]
+    assert captured_obs[0]["consent_engagement_tracking"] is True
+    assert captured_obs[0]["engagement_only_observation"] is True
+    rec_block = proactive["explainable_alert"]["ai_generated_recommendations"]["recommendation"]
+    assert rec_block["llm_mode"] == "fallback_due_to_validation"
+    assert any("forbidden_clinical_or_punitive_term" in e for e in rec_block["validation_errors"])
