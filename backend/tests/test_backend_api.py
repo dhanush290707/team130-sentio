@@ -987,5 +987,3 @@ def test_live_servicenow_workflow_e2e_mocked_http_and_demo_isolation(
         assert search_actions_snt["items"][0]["student_name"]
     finally:
         get_settings.cache_clear()
-
-
