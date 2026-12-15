@@ -79,6 +79,7 @@ class RecommendationOut(BaseModel):
     relevant_limitations: str
     llm_mode: str
     modified_by_coordinator: bool
+    operational_priority: str | None = None
     updated_at: datetime
 
 
@@ -86,12 +87,16 @@ class RecommendationPatchRequest(BaseModel):
     recommended_support_action: str | None = Field(default=None, min_length=5, max_length=1000)
     suggested_department: str | None = Field(default=None, min_length=2, max_length=120)
     reason_for_recommendation: str | None = Field(default=None, min_length=5, max_length=1000)
+    operational_priority: Literal["high", "medium", "low", "none"] | None = None
+    priority_change_reason: str | None = Field(default=None, max_length=500)
 
 
 class SupportActionOut(BaseModel):
     id: str
     alert_id: str
+    alert_code: str | None = None
     student_id: str
+    student_name: str | None = None
     servicenow_task_id: str | None
     servicenow_sys_id: str | None
     assigned_department: str
@@ -128,6 +133,7 @@ class AlertSummary(BaseModel):
     human_review_status: str
     ai_inference_mode: str
     triggered_rules_count: int
+    signal_source: str = "unclassified"
     created_at: datetime
     updated_at: datetime
 
@@ -212,6 +218,11 @@ class ActivityItem(BaseModel):
     created_at: datetime
 
 
+class AlertActivityListResponse(BaseModel):
+    items: list[ActivityItem]
+    total: int
+
+
 class DashboardResponse(BaseModel):
     total_students: int
     total_alerts: int
@@ -244,3 +255,35 @@ class ImpactResponse(BaseModel):
     total_alerts_processed: int
     coordinator_approved_actions: int
     comparisons: list[ImpactComparisonItem]
+    reviewed_alerts: int = 0
+    review_completion_rate_pct: float = 0.0
+    review_status_distribution: dict[str, int] = Field(default_factory=dict)
+    support_department_distribution: dict[str, int] = Field(default_factory=dict)
+    signal_source_distribution: dict[str, int] = Field(default_factory=dict)
+    ai_provenance_distribution: dict[str, int] = Field(default_factory=dict)
+    ai_provenance_raw: dict[str, int] = Field(default_factory=dict)
+    support_action_source_distribution: dict[str, int] = Field(default_factory=dict)
+    support_action_status_distribution: dict[str, int] = Field(default_factory=dict)
+
+
+class LoginRequest(BaseModel):
+    username: str = Field(..., min_length=2, max_length=80)
+    password: str = Field(..., min_length=1, max_length=256)
+
+
+class CoordinatorUserOut(BaseModel):
+    id: str
+    username: str
+    display_name: str
+    role: str
+    csrf_token: str
+    expires_at: datetime
+
+
+class LoginResponse(BaseModel):
+    user: CoordinatorUserOut
+    message: str = "Authenticated successfully."
+
+
+class LogoutResponse(BaseModel):
+    message: str = "Logged out successfully."

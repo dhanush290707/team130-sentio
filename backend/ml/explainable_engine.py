@@ -13,6 +13,7 @@ from backend.data.demo_scenarios import get_demo_scenario
 from backend.integrations.nvidia.nemotron_client import summarize_feedback_and_observations
 from backend.ml import detect_early_warnings
 from backend.ml.historical_analysis import analyze_engagement_history
+from backend.ml.recommendation_safeguards import scrub_student_identifiers
 from backend.nlp.feedback_analyzer import analyze_feedback
 from backend.rag.retriever import generate_recommendation
 
@@ -144,25 +145,71 @@ def generate_explainable_alert(student_data: dict[str, Any]) -> dict[str, Any]:
             "feedback_analysis": feedback_analysis,
         }
 
-    # Build RAG + Nemotron recommendation and coordinator summary
-    rag_observations = {
-        "student_id": student_data.get("student_id"),
-        "department": student_data.get("department"),
-        "feedback_text": latest_feedback,
-        "explicit_concerns": feedback_analysis.get("explicit_concerns", []),
-        "requested_assistance": student_reported_facts["requested_assistance_types"],
-        "self_reported_academic_difficulties": student_reported_facts[
-            "self_reported_academic_difficulties"
-        ],
-        "supporting_observations": [
-            obs for r in triggered_rules for obs in r.get("supporting_observations", [])
-        ],
+    # Build anonymized, consent-aware RAG + Nemotron observations (no student_id or name sent externally)
+    student_id_val = str(student_data.get("student_id") or "")
+    student_name_val = str(student_data.get("name") or "")
+    consent_granted = bool(student_data.get("consent_engagement_tracking"))
+
+    permitted_rules = [
+        r
+        for r in triggered_rules
+        if consent_granted or r.get("rule_id") != "RULE_CONSENT_ENGAGEMENT_CHANGE"
+    ]
+    rule_ids = sorted({str(r.get("rule_id") or "") for r in permitted_rules if r.get("rule_id")})
+    scrubbed_feedback = scrub_student_identifiers(
+        latest_feedback,
+        student_id=student_id_val,
+        student_name=student_name_val,
+    )
+    scrubbed_concerns = [
+        scrub_student_identifiers(str(c), student_id=student_id_val, student_name=student_name_val)
+        for c in (feedback_analysis.get("explicit_concerns") or [])
+        if c
+    ]
+    scrubbed_difficulties = [
+        scrub_student_identifiers(str(d), student_id=student_id_val, student_name=student_name_val)
+        for d in student_reported_facts["self_reported_academic_difficulties"]
+        if d
+    ]
+    scrubbed_requested = [
+        scrub_student_identifiers(str(a), student_id=student_id_val, student_name=student_name_val)
+        for a in student_reported_facts["requested_assistance_types"]
+        if a
+    ]
+    scrubbed_observations = [
+        scrub_student_identifiers(str(obs), student_id=student_id_val, student_name=student_name_val)
+        for r in permitted_rules
+        for obs in (r.get("supporting_observations") or [])
+        if obs
+    ]
+    engagement_only = (
+        rule_ids == ["RULE_CONSENT_ENGAGEMENT_CHANGE"]
+        and not scrubbed_feedback
+        and not scrubbed_difficulties
+        and not scrubbed_requested
+    )
+
+    rag_observations: dict[str, Any] = {
+        "academic_department": student_data.get("department"),
+        "year_of_study": student_data.get("year_of_study"),
+        "consent_engagement_tracking": consent_granted,
+        "engagement_only_observation": engagement_only,
+        "feedback_text": scrubbed_feedback,
+        "explicit_concerns": scrubbed_concerns,
+        "requested_assistance": scrubbed_requested,
+        "self_reported_academic_difficulties": scrubbed_difficulties,
+        "supporting_observations": scrubbed_observations,
     }
+    if consent_granted and "RULE_CONSENT_ENGAGEMENT_CHANGE" in rule_ids:
+        rag_observations["engagement_note"] = (
+            "Sustained multi-week decline in consented academic engagement relative to individual baseline. "
+            "Offer clear, voluntary academic advising or peer tutoring; engagement changes alone do not imply clinical causes."
+        )
     recommendation = generate_recommendation(rag_observations)
     summary_data = summarize_feedback_and_observations(
-        feedback_text=latest_feedback,
-        triggered_rules=triggered_rules,
-        explicit_concerns=feedback_analysis.get("explicit_concerns", []),
+        feedback_text=scrubbed_feedback,
+        triggered_rules=permitted_rules,
+        explicit_concerns=scrubbed_concerns,
     )
 
     information_sources.append("University Knowledge Base (FAISS RAG)")

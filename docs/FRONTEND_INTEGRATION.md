@@ -35,3 +35,12 @@ Everything the Frontend developer needs to connect the React + Vite app (`fronte
   - Dismiss: `POST /api/alerts/{alert_id}/dismiss`
 - **ServiceNow Tracking:** `GET /api/support-actions`, `POST /api/support-actions/{action_id}/sync`, and `POST /api/support-actions/{action_id}/retry` (if `status === "Failed"`).
 - **Impact Page:** `GET /api/impact` (display `disclaimer` and `simulated: true` badge alongside `comparisons`).
+
+
+---
+
+## 4. Authentication & CSRF Setup in React
+
+1. Configure `fetch` (`credentials: "include"`) or Axios (`withCredentials: true`) on all API calls so the browser sends the HTTP-only `sentio_session` cookie.
+2. Call `GET /api/auth/me` on app startup; if `401`, redirect to the Coordinator Login screen and call `POST /api/auth/login`.
+3. Store `user.csrf_token` from `/api/auth/login` or `/api/auth/me` in React memory (or read the `sentio_csrf` cookie if same-site) and attach `"X-CSRF-Token": csrfToken` on every `POST`, `PATCH`, `PUT`, and `DELETE` request (including `POST /api/auth/logout`).

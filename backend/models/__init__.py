@@ -2,6 +2,8 @@
 
 from backend.models.entities import (
     ActivityLog,
+    CoordinatorSession,
+    CoordinatorUser,
     DemoSession,
     EarlyWarningAlert,
     Recommendation,
@@ -13,6 +15,8 @@ from backend.models.entities import (
 
 __all__ = [
     "ActivityLog",
+    "CoordinatorSession",
+    "CoordinatorUser",
     "DemoSession",
     "EarlyWarningAlert",
     "Recommendation",

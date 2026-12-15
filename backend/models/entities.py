@@ -284,3 +284,41 @@ class ActivityLog(Base):
     actor: Mapped[str] = mapped_column(String(80), default="system", nullable=False)
     details: Mapped[dict[str, Any]] = mapped_column(JSON_TYPE, default=dict, nullable=False)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow, index=True, nullable=False)
+
+
+class CoordinatorUser(Base):
+    """Preconfigured university wellbeing coordinator or competition reviewer account."""
+
+    __tablename__ = "coordinator_users"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_new_uuid)
+    username: Mapped[str] = mapped_column(String(80), unique=True, index=True, nullable=False)
+    display_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    role: Mapped[str] = mapped_column(String(40), default="coordinator", nullable=False)
+    password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow, nullable=False)
+    last_login_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+
+    sessions: Mapped[list["CoordinatorSession"]] = relationship(
+        back_populates="user", cascade="all, delete-orphan"
+    )
+
+
+class CoordinatorSession(Base):
+    """Expiring, revocable server-side session backed by HTTP-only cookie."""
+
+    __tablename__ = "coordinator_sessions"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_new_uuid)
+    user_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("coordinator_users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True, nullable=False)
+    csrf_token: Mapped[str] = mapped_column(String(64), nullable=False)
+    is_revoked: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_utcnow, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(UTCDateTime(), index=True, nullable=False)
+    revoked_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+
+    user: Mapped["CoordinatorUser"] = relationship(back_populates="sessions")
