@@ -6,6 +6,21 @@ import { useAuth } from '../hooks/useAuth.js';
 import { formatApiError } from '../utils/errors.js';
 import './LoginPage.css';
 
+const DEMO_ACCOUNTS = [
+  {
+    id: 'coordinator',
+    roleLabel: 'Wellbeing Coordinator (Full access)',
+    username: (import.meta.env?.VITE_DEMO_COORDINATOR_USERNAME || '').trim(),
+    password: import.meta.env?.VITE_DEMO_COORDINATOR_PASSWORD || '',
+  },
+  {
+    id: 'reviewer',
+    roleLabel: 'Event Reviewer (Read-only)',
+    username: (import.meta.env?.VITE_DEMO_REVIEWER_USERNAME || '').trim(),
+    password: import.meta.env?.VITE_DEMO_REVIEWER_PASSWORD || '',
+  },
+].filter((acc) => acc.username && acc.password);
+
 export default function LoginPage() {
   const { isAuthenticated, status, login, sessionNotice, clearSessionNotice } = useAuth();
   const navigate = useNavigate();
@@ -17,6 +32,7 @@ export default function LoginPage() {
   const [touched, setTouched] = useState({ username: false, password: false });
   const [submitted, setSubmitted] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [demoSigningInId, setDemoSigningInId] = useState(null);
   const [serverError, setServerError] = useState('');
 
   const usernameId = useId();
@@ -67,6 +83,24 @@ export default function LoginPage() {
       setServerError(formatApiError(err, 'Unable to sign in. Please check your credentials.'));
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleDemoLogin = async (acc) => {
+    setServerError('');
+    clearSessionNotice();
+    setSubmitted(false);
+    setTouched({ username: false, password: false });
+    setSubmitting(true);
+    setDemoSigningInId(acc.id);
+    try {
+      await login({ username: acc.username, password: acc.password });
+      navigate(destination, { replace: true });
+    } catch (err) {
+      setServerError(formatApiError(err, 'Unable to sign in with prototype account.'));
+    } finally {
+      setSubmitting(false);
+      setDemoSigningInId(null);
     }
   };
 
@@ -187,6 +221,35 @@ export default function LoginPage() {
             <span>{submitting ? 'Signing in…' : 'Sign In'}</span>
           </button>
         </form>
+
+        {DEMO_ACCOUNTS.length > 0 && (
+          <div className="demo-credentials-box" aria-label="Prototype demo access">
+            <div className="demo-credentials-header">Prototype demo access</div>
+            <div className="demo-credentials-list">
+              {DEMO_ACCOUNTS.map((acc) => {
+                const isThisLoading = submitting && demoSigningInId === acc.id;
+                return (
+                  <div key={acc.id} className="demo-credential-row">
+                    <div className="demo-credential-info">
+                      <span className="demo-credential-role">{acc.roleLabel}</span>
+                      <span className="demo-credential-values">
+                        Username: <code>{acc.username}</code>
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn btn-secondary demo-fill-btn"
+                      disabled={submitting}
+                      onClick={() => handleDemoLogin(acc)}
+                    >
+                      {isThisLoading ? 'Signing in…' : 'Use'}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
         <div className="login-footer">
           <span className="badge badge-amber">
